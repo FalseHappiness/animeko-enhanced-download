@@ -76,6 +76,20 @@ android {
                 keyPassword = getProperty("signing_release_keyPassword")
             }
         }
+        // 增强版固定签名: 与上游原版签名不同 (因此可与原版共存),
+        // 但增强版各版本之间始终使用同一密钥, 所以能直接覆盖安装升级.
+        // 只有在未通过 properties 指定签名时才回退到仓库内置密钥.
+        if (signingConfigs.findByName("release") == null) {
+            val bundledKeystore = rootProject.file("signing/animeko-enhanced.jks")
+            if (bundledKeystore.exists()) {
+                create("release") {
+                    storeFile = bundledKeystore
+                    storePassword = "animeko-enhanced"
+                    keyAlias = "animeko-enhanced"
+                    keyPassword = "animeko-enhanced"
+                }
+            }
+        }
     }
     packaging {
         jniLibs {
