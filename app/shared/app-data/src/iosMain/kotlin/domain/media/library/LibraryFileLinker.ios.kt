@@ -19,6 +19,9 @@ actual fun createLibraryFileLinker(): LibraryFileLinker = object : LibraryFileLi
         preferHardLink: Boolean,
     ): LibraryLinkResult = LibraryLinkResult.Failed("Download library is not supported on iOS")
 
+    override suspend fun moveFile(sourcePath: String, targetPath: String): LibraryLinkResult =
+        LibraryLinkResult.Failed("Download library is not supported on iOS")
+
     override suspend fun writeText(targetPath: String, content: String): Boolean = false
 
     override suspend fun ensureDirectory(path: String): Boolean = false

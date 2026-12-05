@@ -60,6 +60,43 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         }
     }
 
+    override suspend fun moveFile(sourcePath: String, targetPath: String): LibraryLinkResult =
+        withContext(Dispatchers.IO_) {
+            try {
+                val source: Path = Paths.get(sourcePath)
+                val target: Path = Paths.get(targetPath)
+                if (!Files.exists(source)) return@withContext LibraryLinkResult.Failed("源文件不存在: $sourcePath")
+                target.parent?.let { Files.createDirectories(it) }
+
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    val sameSize = runCatching { Files.size(target) == Files.size(source) }.getOrDefault(false)
+                    if (sameSize) {
+                        // 目标已就绪, 源文件是多余的一份, 直接删掉
+                        runCatching { Files.delete(source) }
+                        return@withContext LibraryLinkResult.AlreadyPresent
+                    }
+                    return@withContext LibraryLinkResult.Conflict
+                }
+
+                val moved = runCatching {
+                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
+                }.isSuccess
+                if (moved) return@withContext LibraryLinkResult.Moved
+
+                // 跨分区: 复制后删除源
+                val retried = runCatching {
+                    Files.move(source, target)
+                }.isSuccess
+                if (retried) return@withContext LibraryLinkResult.Moved
+
+                Files.copy(source, target, StandardCopyOption.COPY_ATTRIBUTES)
+                runCatching { Files.delete(source) }
+                LibraryLinkResult.Copied
+            } catch (e: Exception) {
+                LibraryLinkResult.Failed(e.message ?: e::class.simpleName)
+            }
+        }
+
     override suspend fun writeText(targetPath: String, content: String): Boolean = withContext(Dispatchers.IO_) {
         try {
             val target: Path = Paths.get(targetPath)

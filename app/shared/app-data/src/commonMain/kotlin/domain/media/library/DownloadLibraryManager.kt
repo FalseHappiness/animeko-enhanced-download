@@ -27,6 +27,7 @@ import me.him188.ani.app.domain.media.download.MediaDownload
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.MediaCacheMetadata
+import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.datasources.api.topic.ResourceLocation
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.io.SystemPath
@@ -47,6 +48,8 @@ data class DownloadLibraryReport(
     val linked: Int = 0,
     /** 复制写入的视频数量 (跨分区时的退路). */
     val copied: Int = 0,
+    /** 直接从缓存移动到下载库的视频数量. */
+    val moved: Int = 0,
     /** 已经存在且大小一致, 无需处理的视频数量. */
     val skipped: Int = 0,
     val failed: Int = 0,
@@ -97,6 +100,7 @@ operator fun DownloadLibraryReport.plus(other: DownloadLibraryReport): DownloadL
         exported = exported + other.exported,
         linked = linked + other.linked,
         copied = copied + other.copied,
+        moved = moved + other.moved,
         skipped = skipped + other.skipped,
         failed = failed + other.failed,
         broken = broken + other.broken,
@@ -161,6 +165,12 @@ class DownloadLibraryManager(
                 for (snapshot in snapshots) {
                     if (snapshot.status != MediaCacheState.COMPLETED) continue
                     val download = downloads.findDownload(snapshot.id) ?: continue
+                    // 进程重启后恢复"缓存 -> 下载库文件"的映射, 让播放可以直接读本地文件.
+                    if (DownloadLibraryLocations.pathFor(download.id) == null) {
+                        locateExistingLibraryFile(download, settings)?.let { path ->
+                            DownloadLibraryLocations.put(download.id, path)
+                        }
+                    }
                     scheduleExport(download, settings, manual = false)
                 }
             }
@@ -200,6 +210,27 @@ class DownloadLibraryManager(
         val report = exportMutex.withLock { exportOne(download, settings) }
         _lastReport.value = report
         return report
+    }
+
+    /**
+     * 在下载库中查找这一集已经存在的文件 (扩展名未知, 依次尝试常见容器后缀).
+     */
+    private fun locateExistingLibraryFile(download: MediaDownload, settings: MediaCacheSettings): String? {
+        val root = resolveRootDir(settings)
+        val metadata = download.metadata
+        val origin = download.cache.origin
+        for (extension in CANDIDATE_EXTENSIONS) {
+            val relative = DownloadLibraryPaths.relativePath(
+                metadata = metadata,
+                origin = origin,
+                extension = extension,
+                layout = settings.downloadLibraryLayout,
+                naming = settings.downloadLibraryNaming,
+            )
+            val path = appendRelative(root, relative, 0)
+            if (path.exists()) return path.absolutePath
+        }
+        return null
     }
 
     /**
@@ -287,18 +318,19 @@ class DownloadLibraryManager(
             naming = settings.downloadLibraryNaming,
         )
 
+        // BT 资源要留一份给做种, 只能用硬链接; 网页(m3u8/http)资源直接移动,
+        // 缓存目录里不再留第二份, 播放也读下载库里的文件.
+        val moveInsteadOfLink = settings.downloadLibraryDeleteSource &&
+                media.kind != MediaSourceKind.BitTorrent
+
         var writtenTarget = appendRelative(root, relative, suffixIndex = 0)
-        var result = linker.linkOrCopy(
-            localFile.filePath,
-            writtenTarget.absolutePath,
-            settings.downloadLibraryHardLink,
-        )
+        var result = transfer(localFile.filePath, writtenTarget.absolutePath, settings, moveInsteadOfLink)
         if (result is LibraryLinkResult.Conflict) {
             // 同一集已存在另一份内容 (不同分辨率/不同字幕), 换一个带序号的文件名, 不覆盖已有文件.
             var index = 2
             while (index <= MAX_NAME_VARIANTS) {
                 val variant = appendRelative(root, relative, suffixIndex = index)
-                val attempt = linker.linkOrCopy(localFile.filePath, variant.absolutePath, settings.downloadLibraryHardLink)
+                val attempt = transfer(localFile.filePath, variant.absolutePath, settings, moveInsteadOfLink)
                 if (attempt !is LibraryLinkResult.Conflict) {
                     result = attempt
                     writtenTarget = variant
@@ -340,6 +372,13 @@ class DownloadLibraryManager(
                 rootDir = root,
             )
 
+            LibraryLinkResult.Moved -> DownloadLibraryReport(
+                exported = 1,
+                moved = 1,
+                metadataFiles = metadataFiles,
+                rootDir = root,
+            )
+
             LibraryLinkResult.AlreadyPresent -> DownloadLibraryReport(
                 skipped = 1,
                 metadataFiles = metadataFiles,
@@ -360,6 +399,9 @@ class DownloadLibraryManager(
         if (baseReport.failed > 0) {
             return baseReport
         }
+
+        // 记录"这一集的缓存现在在哪", 播放时直接读这个本地文件.
+        DownloadLibraryLocations.put(download.id, writtenTarget.absolutePath)
 
         // 校验: 下载完整不等于文件可用, 容器损坏的必须让用户看到并能重试.
         val probe = if (settings.downloadLibraryVerify) {
@@ -388,18 +430,11 @@ class DownloadLibraryManager(
 
         removeIssue(download.id)
 
-        // 校验通过: 默认删掉缓存里的原始文件, 不再存两份.
-        var deletedSources = 0
-        if (settings.downloadLibraryDeleteSource) {
-            val deleted = try {
-                downloads.delete(download)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn(e) { "Failed to delete source cache of ${download.id} after export" }
-                false
-            }
-            if (deleted) deletedSources = 1
+        // 校验通过. 网页资源已经在搬运时删除源文件, 这里不再动缓存记录, 以便播放继续使用下载库里的文件.
+        var deletedSources = if (moveInsteadOfLink) 1 else 0
+        if (!moveInsteadOfLink && settings.downloadLibraryDeleteSource) {
+            // BT: 文件被硬链接共享, 删掉记录会停止做种, 交给用户自己决定; 这里只标记已处理.
+            deletedSources = 0
         }
 
         return baseReport.copy(deletedSources = deletedSources).also {
@@ -409,6 +444,10 @@ class DownloadLibraryManager(
                         "broken=${it.broken}, deletedSources=${it.deletedSources}"
             }
         }
+    }
+
+    fun forgetLocation(cacheId: String) {
+        DownloadLibraryLocations.remove(cacheId)
     }
 
     private fun upsertIssue(issue: DownloadLibraryIssue) {
@@ -481,6 +520,7 @@ class DownloadLibraryManager(
             runCatching { downloads.delete(it) }
         }
         val removed = runCatching { linker.deleteFile(issue.path) }.getOrDefault(false)
+        DownloadLibraryLocations.remove(issue.cacheId)
         removeIssue(issue.cacheId)
         return removed
     }
@@ -491,6 +531,17 @@ class DownloadLibraryManager(
             if (deleteIssue(issue)) count++
         }
         return count
+    }
+
+    private suspend fun transfer(
+        sourcePath: String,
+        targetPath: String,
+        settings: MediaCacheSettings,
+        move: Boolean,
+    ): LibraryLinkResult = if (move) {
+        linker.moveFile(sourcePath, targetPath)
+    } else {
+        linker.linkOrCopy(sourcePath, targetPath, settings.downloadLibraryHardLink)
     }
 
     /**
@@ -522,5 +573,6 @@ class DownloadLibraryManager(
         private val logger = logger<DownloadLibraryManager>()
         private const val MAX_AUTOMATIC_FAILURES = 2
         private const val MAX_NAME_VARIANTS = 20
+        private val CANDIDATE_EXTENSIONS = listOf("mkv", "mp4", "ts", "webm", "avi", "flv")
     }
 }

@@ -27,6 +27,7 @@ import me.him188.ani.app.data.persistent.database.dao.HttpCacheDownloadStateDao
 import me.him188.ani.app.domain.media.cache.DownloaderStatus
 import me.him188.ani.app.domain.media.cache.MediaCache
 import me.him188.ani.app.domain.media.cache.MediaCacheState
+import me.him188.ani.app.domain.media.library.DownloadLibraryLocations
 import me.him188.ani.app.domain.media.resolver.EpisodeMetadata
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.tools.Progress
@@ -279,6 +280,36 @@ class HttpMediaCacheEngine(
             val state = downloader.getState(downloadId)
                 ?: throw IllegalStateException("Download state not found for $downloadId")
 
+            // 已整理进下载库的剧集, 文件已经移动到用户指定目录, 播放直接读那份, 不再走 web-m3u 缓存路径.
+            if (state.status == DownloadStatus.COMPLETED) {
+                val libraryPath = DownloadLibraryLocations.pathFor(cacheId)
+                if (libraryPath != null && SystemFileSystem.exists(Path(libraryPath))) {
+                    val size = withContext(Dispatchers.IO_) {
+                        try {
+                            Path(libraryPath).inSystem.actualSize().bytes
+                        } catch (_: Exception) {
+                            FileSize.Unspecified
+                        }
+                    }
+                    return CachedMedia(
+                        origin,
+                        cacheMediaSourceId = mediaSourceId,
+                        download = ResourceLocation.LocalFile(
+                            libraryPath,
+                            libraryPath.substringAfterLast('/').toFileType(),
+                            originalUri = state.url,
+                        ),
+                        properties = origin.properties.copy(
+                            size = if (size.isUnspecified) origin.properties.size else size,
+                        ),
+                        cacheProperties = MediaCacheProperties(
+                            totalSegments = state.totalSegments,
+                            httpDownloaderStatus = state.status.toString(),
+                        ),
+                    )
+                }
+            }
+
             return when (state.status) {
                 DownloadStatus.INITIALIZING,
                 DownloadStatus.DOWNLOADING,
@@ -431,6 +462,13 @@ internal fun DownloadProgress.toHttpCacheProgress(): Progress {
                 (downloadedBytes.toFloat() / totalBytes.toFloat()).toProgress()
             }
         }
+    }
+}
+
+private fun String.toFileType(): ResourceLocation.LocalFile.FileType {
+    return when {
+        endsWith(".ts", ignoreCase = true) -> ResourceLocation.LocalFile.FileType.MPTS
+        else -> ResourceLocation.LocalFile.FileType.CONTAINED
     }
 }
 

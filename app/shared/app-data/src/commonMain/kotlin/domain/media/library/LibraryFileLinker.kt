@@ -28,6 +28,13 @@ interface LibraryFileLinker {
     ): LibraryLinkResult
 
     /**
+     * 把 [sourcePath] 移动到 [targetPath]: 同分区直接重命名 (瞬时完成), 跨分区时退回复制后删除源文件.
+     *
+     * 用于"不再保留第二份"的下载库: 视频最终只存在于下载库, 缓存目录里不会再有副本.
+     */
+    suspend fun moveFile(sourcePath: String, targetPath: String): LibraryLinkResult
+
+    /**
      * 写入一个文本文件 (例如 `.nfo`). 已存在时覆盖, 内容短小, 每次导出都重写没有问题.
      */
     suspend fun writeText(targetPath: String, content: String): Boolean
@@ -67,6 +74,9 @@ sealed class LibraryLinkResult {
 
     /** 复制成功 (跨文件系统硬链接不可用时). */
     data object Copied : LibraryLinkResult()
+
+    /** 源文件已移动到目标位置 (同分区重命名). */
+    data object Moved : LibraryLinkResult()
 
     /** 目标已存在且大小与原文件一致, 无需处理. */
     data object AlreadyPresent : LibraryLinkResult()

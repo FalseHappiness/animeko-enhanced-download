@@ -192,7 +192,9 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                         state.mediaCacheSettingsState.update(settings.copy(downloadLibraryDeleteSource = it))
                     },
                     title = { Text("校验通过后删除缓存副本") },
-                    description = { Text("不在 web-m3u / BT 缓存里留第二份文件; 开启后该集会停止做种") },
+                    description = {
+                        Text("网页资源会直接移动到下载库, 缓存目录里不再有第二份; 播放也读下载库那份文件")
+                    },
                 )
 
                 HorizontalDividerItem()
@@ -213,7 +215,7 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                                 toaster.toast(
                                     getString(
                                         Lang.settings_download_library_organize_result,
-                                        report.linked + report.copied,
+                                        report.linked + report.copied + report.moved,
                                         report.skipped,
                                         report.failed,
                                         report.metadataFiles,
