@@ -14,6 +14,7 @@ jobs:
       with:
         submodules: recursive
     - name: Enable Swap
+      continue-on-error: true
       run: |
         sudo fallocate -l 10G /swapfile
         sudo chmod 600 /swapfile
