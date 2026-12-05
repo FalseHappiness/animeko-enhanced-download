@@ -8,6 +8,10 @@
 
 </div>
 
+> **增强版分支**: 本仓库是 [open-ani/animeko](https://github.com/open-ani/animeko) 的下载增强版, 增加了"下载库"——
+> 可自定义下载目录, 按番剧/来源归档, 文件按集数命名, 可选生成 Kodi/Jellyfin/Emby 元数据, 详见 [docs/enhanced-download.md](docs/enhanced-download.md).
+> 应用标识与原版不同, 可与官方版共存, 数据互不影响.
+
 [dmhy]: http://www.dmhy.org/
 
 [Bangumi]: http://bangumi.tv

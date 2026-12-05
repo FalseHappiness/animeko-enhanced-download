@@ -1,0 +1,352 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.app.domain.media.library
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.io.files.Path
+import me.him188.ani.app.data.models.preference.MediaCacheSettings
+import me.him188.ani.app.data.repository.user.Settings
+import me.him188.ani.app.domain.media.cache.MediaCacheState
+import me.him188.ani.app.domain.media.download.MediaDownload
+import me.him188.ani.app.domain.media.download.MediaDownloadManager
+import me.him188.ani.datasources.api.Media
+import me.him188.ani.datasources.api.MediaCacheMetadata
+import me.him188.ani.datasources.api.topic.ResourceLocation
+import me.him188.ani.utils.coroutines.childScope
+import me.him188.ani.utils.io.SystemPath
+import me.him188.ani.utils.io.absolutePath
+import me.him188.ani.utils.io.exists
+import me.him188.ani.utils.io.inSystem
+import me.him188.ani.utils.io.resolve
+import me.him188.ani.utils.logging.info
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
+
+/**
+ * 一次下载库整理的结果.
+ */
+data class DownloadLibraryReport(
+    val exported: Int = 0,
+    /** 硬链接写入的视频数量. */
+    val linked: Int = 0,
+    /** 复制写入的视频数量 (跨分区时的退路). */
+    val copied: Int = 0,
+    /** 已经存在且大小一致, 无需处理的视频数量. */
+    val skipped: Int = 0,
+    val failed: Int = 0,
+    /** 写入的元数据文件数量, 例如 `.nfo`. */
+    val metadataFiles: Int = 0,
+    val rootDir: String = "",
+) {
+    val total: Int get() = exported + skipped + failed
+}
+
+/**
+ * 累加两次整理的结果, 用于汇总批量整理的计数.
+ */
+operator fun DownloadLibraryReport.plus(other: DownloadLibraryReport): DownloadLibraryReport =
+    DownloadLibraryReport(
+        exported = exported + other.exported,
+        linked = linked + other.linked,
+        copied = copied + other.copied,
+        skipped = skipped + other.skipped,
+        failed = failed + other.failed,
+        metadataFiles = metadataFiles + other.metadataFiles,
+        rootDir = other.rootDir.ifEmpty { rootDir },
+    )
+
+/**
+ * 把已下载完成的剧集整理进用户的下载库目录.
+ *
+ * 下载库是一个面向用户的目录, 与缓存目录相互独立: 缓存继续为 BT 做种和播放服务, 下载库里放的是按番剧/来源/集数
+ * 命名好的文件. 默认用硬链接, 因此两份路径共享同一份数据, 不额外占用磁盘, 也不影响做种.
+ *
+ * 自动整理在每个剧集下载完成时触发一次, 也可以在设置页手动整理全部已完成下载. 整理是幂等的: 目标文件已存在且大小一致
+ * 时跳过, 内容不同 (例如另一分辨率的同一集) 时改用带序号的文件名, 不覆盖已有文件.
+ */
+class DownloadLibraryManager(
+    private val downloads: MediaDownloadManager,
+    private val mediaCacheSettings: Settings<MediaCacheSettings>,
+    private val linker: LibraryFileLinker,
+    /**
+     * 设置为空 (`downloadLibraryDir == null`) 时使用的平台默认目录.
+     */
+    private val defaultLibraryDir: String,
+    parentScope: CoroutineScope,
+) {
+    private val scope = parentScope.childScope()
+    private val exportMutex = Mutex()
+
+    /** 已成功整理过的 (缓存 id + 配置) 组合, 避免每秒刷新时重复检查文件系统. */
+    private val exportedKeys: MutableSet<String> = mutableSetOf()
+
+    /** 本次会话中整理失败过太多次的缓存, 不再自动重试, 等用户手动整理. */
+    private val automaticFailures: MutableMap<String, Int> = mutableMapOf()
+
+    private val runningExports = mutableSetOf<String>()
+    private val exportLock = Mutex()
+
+    private val _lastReport = MutableStateFlow(DownloadLibraryReport())
+    val lastReport: StateFlow<DownloadLibraryReport> = _lastReport.asStateFlow()
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private var started = false
+
+    /**
+     * 订阅下载状态, 开始自动整理. 只应在初始化时调用一次.
+     */
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch {
+            downloads.snapshots().collect { snapshots ->
+                val settings = mediaCacheSettings.flow.first()
+                if (!settings.downloadLibraryEnabled) return@collect
+                for (snapshot in snapshots) {
+                    if (snapshot.status != MediaCacheState.COMPLETED) continue
+                    val download = downloads.findDownload(snapshot.id) ?: continue
+                    scheduleExport(download, settings, manual = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * 整理当前所有已完成的下载, 忽略"已整理"缓存, 用于设置页的手动整理.
+     */
+    suspend fun organizeAll(): DownloadLibraryReport {
+        val settings = mediaCacheSettings.flow.first()
+        _busy.value = true
+        try {
+            val report = exportMutex.withLock {
+                var result = DownloadLibraryReport(rootDir = resolveRootDir(settings))
+                exportedKeys.clear()
+                automaticFailures.clear()
+                for (download in downloads.downloads.value) {
+                    val state = download.cache.state.first()
+                    if (state != MediaCacheState.COMPLETED) continue
+                    result = result + exportOne(download, settings)
+                }
+                result
+            }
+            _lastReport.value = report
+            return report
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    /**
+     * 整理单个下载. 用于下载完成后的自动触发.
+     */
+    suspend fun exportNow(download: MediaDownload): DownloadLibraryReport {
+        val settings = mediaCacheSettings.flow.first()
+        val report = exportMutex.withLock { exportOne(download, settings) }
+        _lastReport.value = report
+        return report
+    }
+
+    /**
+     * 下载库根目录. 设置为空时使用平台默认目录.
+     */
+    fun resolveRootDir(settings: MediaCacheSettings): String =
+        settings.downloadLibraryDir?.takeIf { it.isNotBlank() } ?: defaultLibraryDir
+
+    /**
+     * 当前设置下, 这一集在下载库中的目录与文件名, 供设置页预览.
+     */
+    fun previewPath(
+        metadata: MediaCacheMetadata,
+        origin: Media,
+        settings: MediaCacheSettings,
+    ): String {
+        val root = resolveRootDir(settings)
+        val relative = DownloadLibraryPaths.relativePath(
+            metadata = metadata,
+            origin = origin,
+            extension = "mkv",
+            layout = settings.downloadLibraryLayout,
+            naming = settings.downloadLibraryNaming,
+        )
+        return (listOf(root) + relative).joinToString("/")
+    }
+
+    private fun scheduleExport(download: MediaDownload, settings: MediaCacheSettings, manual: Boolean) {
+        val key = exportKey(download, settings)
+        if (!manual && key in exportedKeys) return
+        if ((automaticFailures[download.id] ?: 0) >= MAX_AUTOMATIC_FAILURES) return
+        scope.launch {
+            val allowed = exportLock.withLock {
+                if (key in runningExports) false else {
+                    runningExports.add(key)
+                    true
+                }
+            }
+            if (!allowed) return@launch
+            try {
+                val report = exportMutex.withLock { exportOne(download, settings) }
+                _lastReport.value = _lastReport.value + report
+                if (report.failed == 0) {
+                    exportedKeys.add(key)
+                    automaticFailures.remove(download.id)
+                } else {
+                    automaticFailures[download.id] = (automaticFailures[download.id] ?: 0) + 1
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to export download ${download.id} to download library" }
+                automaticFailures[download.id] = (automaticFailures[download.id] ?: 0) + 1
+            } finally {
+                exportLock.withLock { runningExports.remove(key) }
+            }
+        }
+    }
+
+    private suspend fun exportOne(download: MediaDownload, settings: MediaCacheSettings): DownloadLibraryReport {
+        val root = resolveRootDir(settings)
+        val media = download.cache.origin
+        val metadata = download.cache.metadata
+
+        if (!linker.ensureDirectory(root)) {
+            logger.warn { "Download library directory is not writable: $root" }
+            return DownloadLibraryReport(failed = 1, rootDir = root)
+        }
+
+        val localFile = try {
+            download.cache.getCachedMedia().download as? ResourceLocation.LocalFile
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(e) { "Cannot resolve local file of ${download.id}, skip library export" }
+            null
+        } ?: return DownloadLibraryReport(failed = 1, rootDir = root)
+
+        val extension = localFile.filePath.substringAfterLast('.', "").lowercase()
+        val relative = DownloadLibraryPaths.relativePath(
+            metadata = metadata,
+            origin = media,
+            extension = extension,
+            layout = settings.downloadLibraryLayout,
+            naming = settings.downloadLibraryNaming,
+        )
+
+        val target = appendRelative(root, relative, suffixIndex = 0)
+        var result = linker.linkOrCopy(localFile.filePath, target.absolutePath, settings.downloadLibraryHardLink)
+        if (result is LibraryLinkResult.Conflict) {
+            // 同一集已存在另一份内容 (不同分辨率/不同字幕), 换一个带序号的文件名, 不覆盖已有文件.
+            var index = 2
+            while (index <= MAX_NAME_VARIANTS) {
+                val variant = appendRelative(root, relative, suffixIndex = index)
+                val attempt = linker.linkOrCopy(localFile.filePath, variant.absolutePath, settings.downloadLibraryHardLink)
+                if (attempt !is LibraryLinkResult.Conflict) {
+                    result = attempt
+                    break
+                }
+                index++
+            }
+        }
+
+        var metadataFiles = 0
+        if (settings.downloadLibraryMediaMetadata) {
+            if (linker.writeText(
+                    appendRelative(root, DownloadLibraryPaths.episodeNfoRelativePath(relative), 0).absolutePath,
+                    DownloadLibraryPaths.episodeNfoContent(metadata),
+                )
+            ) {
+                metadataFiles++
+            }
+            val tvShowNfo = appendRelative(root, DownloadLibraryPaths.tvShowNfoRelativePath(metadata), 0)
+            if (!tvShowNfo.exists()) {
+                if (linker.writeText(tvShowNfo.absolutePath, DownloadLibraryPaths.tvShowNfoContent(metadata))) {
+                    metadataFiles++
+                }
+            }
+        }
+
+        return when (result) {
+            LibraryLinkResult.Linked -> DownloadLibraryReport(
+                exported = 1,
+                linked = 1,
+                metadataFiles = metadataFiles,
+                rootDir = root,
+            )
+
+            LibraryLinkResult.Copied -> DownloadLibraryReport(
+                exported = 1,
+                copied = 1,
+                metadataFiles = metadataFiles,
+                rootDir = root,
+            )
+
+            LibraryLinkResult.AlreadyPresent -> DownloadLibraryReport(
+                skipped = 1,
+                metadataFiles = metadataFiles,
+                rootDir = root,
+            )
+
+            is LibraryLinkResult.Failed -> {
+                logger.warn { "Failed to write ${target.absolutePath} into download library: ${result.message}" }
+                DownloadLibraryReport(failed = 1, metadataFiles = metadataFiles, rootDir = root)
+            }
+
+            LibraryLinkResult.Conflict -> {
+                logger.warn { "Too many conflicts for ${target.absolutePath}, skip library export" }
+                DownloadLibraryReport(failed = 1, metadataFiles = metadataFiles, rootDir = root)
+            }
+        }.also {
+            logger.info {
+                "Download library export: ${download.id} -> $target, " +
+                        "linked=${it.linked}, copied=${it.copied}, skipped=${it.skipped}, failed=${it.failed}"
+            }
+        }
+    }
+
+    /**
+     * 把相对路径拼接为绝对路径; [suffixIndex] 大于 0 时在文件名后追加 ` (n)`.
+     */
+    private fun appendRelative(root: String, relative: List<String>, suffixIndex: Int): SystemPath {
+        val fileName = relative.last()
+        val suffixed = if (suffixIndex <= 1) {
+            fileName
+        } else {
+            val base = fileName.substringBeforeLast('.', fileName)
+            val extension = fileName.substringAfterLast('.', "")
+            if (extension.isEmpty()) "$base ($suffixIndex)" else "$base ($suffixIndex).$extension"
+        }
+        val dirs = relative.dropLast(1)
+        return Path(root).resolve(*dirs.toTypedArray()).resolve(suffixed).inSystem
+    }
+
+    private fun exportKey(download: MediaDownload, settings: MediaCacheSettings): String =
+        listOf(
+            download.id,
+            resolveRootDir(settings),
+            settings.downloadLibraryLayout.name,
+            settings.downloadLibraryNaming.name,
+            settings.downloadLibraryMediaMetadata.toString(),
+        ).joinToString("|")
+
+    private companion object {
+        private val logger = logger<DownloadLibraryManager>()
+        private const val MAX_AUTOMATIC_FAILURES = 2
+        private const val MAX_NAME_VARIANTS = 20
+    }
+}

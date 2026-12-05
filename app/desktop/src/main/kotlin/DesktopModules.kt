@@ -25,6 +25,7 @@ import me.him188.ani.app.domain.media.cache.engine.AlwaysUseTorrentEngineAccess
 import me.him188.ani.app.domain.media.cache.engine.HttpMediaCacheEngine
 import me.him188.ani.app.domain.media.cache.engine.TorrentEngineAccess
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
+import me.him188.ani.app.domain.media.library.DownloadLibraryDirProvider
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
@@ -105,6 +106,14 @@ fun getDesktopModules(getContext: () -> DesktopContext, scope: CoroutineScope) =
 
         object : MediaSaveDirProvider {
             override val saveDir: String = baseSaveDir
+        }
+    }
+
+    single<DownloadLibraryDirProvider> {
+        object : DownloadLibraryDirProvider {
+            // 用户可见的默认位置: <用户目录>/Downloads/Animeko. 设置页里可以改成任意目录.
+            override val defaultDir: String =
+                File(System.getProperty("user.home"), "Downloads").resolve("Animeko").absolutePath
         }
     }
 

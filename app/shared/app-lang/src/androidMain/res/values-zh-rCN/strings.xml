@@ -466,6 +466,22 @@
 
     <!-- Storage Settings -->
     <string name="settings_storage_title">存储设置</string>
+    <string name="settings_download_library_title">下载库</string>
+    <string name="settings_download_library_description">下载完成后，把视频按番剧整理到指定文件夹，形成便于排序和复制的目录结构。下载库独立于缓存目录，清理缓存不会删除下载库里的文件。</string>
+    <string name="settings_download_library_enable">自动整理到下载库</string>
+    <string name="settings_download_library_location">下载库目录</string>
+    <string name="settings_download_library_location_description">视频会被整理到这个目录。已完成的下载会保留原有的文件，不做删除。</string>
+    <string name="settings_download_library_choose_directory">选择文件夹</string>
+    <string name="settings_download_library_open">打开下载库目录</string>
+    <string name="settings_download_library_layout">目录结构</string>
+    <string name="settings_download_library_layout_description">按来源分组: 番剧/来源/集数，同一番剧同一来源的视频放在一起。媒体中心: 番剧/Season/SxxExx，Kodi、Jellyfin、Emby 可直接识别。</string>
+    <string name="settings_download_library_naming">文件命名</string>
+    <string name="settings_download_library_metadata">生成媒体中心元数据</string>
+    <string name="settings_download_library_metadata_description">生成与视频同名的 .nfo 以及番剧级 tvshow.nfo，包含番剧 ID 与集数，方便 Kodi、Jellyfin、Emby 刮削。</string>
+    <string name="settings_download_library_hardlink">优先使用硬链接</string>
+    <string name="settings_download_library_hardlink_description">同一磁盘上使用硬链接，不额外占用空间，整理瞬间完成；跨磁盘或文件系统不支持时自动改为复制。</string>
+    <string name="settings_download_library_organize">立即整理全部已完成下载</string>
+    <string name="settings_download_library_organize_result">写入 %1$s 个文件，跳过 %2$s 个，失败 %3$s 个，元数据 %4$s 个</string>
     <string name="settings_storage_bt_cache_location">BT 视频缓存位置</string>
     <string name="settings_storage_bt_cache_location_description">修改后不会自动迁移数据，也不会自动删除旧数据。\n如需删除旧数据，请在修改之前点击 "打开 BT 缓存目录" 并删除该目录下的所有文件。\n\n重启生效</string>
     <string name="settings_storage_choose_directory">选择视频保存目录</string>

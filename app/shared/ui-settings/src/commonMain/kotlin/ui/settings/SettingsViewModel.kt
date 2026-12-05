@@ -56,6 +56,8 @@ import me.him188.ani.app.data.repository.user.TokenSave
 import me.him188.ani.app.domain.foundation.HttpClientProvider
 import me.him188.ani.app.domain.foundation.get
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
+import me.him188.ani.app.domain.media.library.DownloadLibraryDirProvider
+import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.mediasource.codec.MediaSourceCodecManager
 import me.him188.ani.app.domain.mediasource.codec.serializeSubscriptionToString
 import me.him188.ani.app.domain.mediasource.subscription.MediaSourceSubscriptionUpdater
@@ -76,6 +78,7 @@ import me.him188.ani.app.ui.settings.framework.SettingsState
 import me.him188.ani.app.ui.settings.tabs.about.AboutTabInfo
 import me.him188.ani.app.ui.settings.tabs.app.SoftwareUpdateGroupState
 import me.him188.ani.app.ui.settings.tabs.media.CacheDirectoryGroupState
+import me.him188.ani.app.ui.settings.tabs.media.DownloadLibraryGroupState
 import me.him188.ani.app.ui.settings.tabs.media.MediaSelectionGroupState
 import me.him188.ani.app.ui.settings.tabs.media.PikPakDriveUsageState
 import me.him188.ani.app.ui.settings.tabs.media.PikPakLegacyNoticeState
@@ -159,6 +162,17 @@ open class SettingsViewModel : AbstractSettingsViewModel(), KoinComponent {
         deleteItems = { pikpakEngine.clearLegacyFolder(it) },
     )
 
+    private val downloadLibraryManager: DownloadLibraryManager? by lazy {
+        // TV 等未启用缓存的形态没有这个组件
+        runCatching { getKoin().get<DownloadLibraryManager>() }.getOrNull()
+    }
+
+    private val downloadLibraryGroupState = DownloadLibraryGroupState(
+        mediaCacheSettingsState = mediaCacheSettingsState,
+        defaultLibraryDir = runCatching { getKoin().get<DownloadLibraryDirProvider>().defaultDir }.getOrDefault(""),
+        onOrganizeAll = { downloadLibraryManager?.let { manager -> manager.organizeAll() } },
+    )
+
     val cacheDirectoryGroupState = CacheDirectoryGroupState(
         mediaCacheSettingsState,
         permissionManager,
@@ -172,6 +186,7 @@ open class SettingsViewModel : AbstractSettingsViewModel(), KoinComponent {
                 restoreSettingsBackup(it)
             }
         },
+        downloadLibraryGroupState = downloadLibraryGroupState,
     )
 
     internal val mediaSelectorSettingsState: SettingsState<MediaSelectorSettings> =

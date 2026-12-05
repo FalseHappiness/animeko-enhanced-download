@@ -60,6 +60,7 @@ class CacheDirectoryGroupState(
     val permissionManager: PermissionManager,
     val onGetBackupData: suspend () -> String,
     val onRestoreSettings: suspend (String) -> Boolean,
+    val downloadLibraryGroupState: DownloadLibraryGroupState,
 )
 
 @Composable

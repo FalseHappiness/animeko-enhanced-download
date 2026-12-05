@@ -14,6 +14,7 @@ import me.him188.ani.app.ui.settings.framework.components.SettingsScope
 
 @Composable
 actual fun SettingsScope.CacheDirectoryGroup(state: CacheDirectoryGroupState) {
-    // No storage settings on Android currently
+    DownloadLibrarySettings(state.downloadLibraryGroupState)
+    // 缓存目录本身仍使用系统默认位置
     DanmakuCacheSettings(state)
 }

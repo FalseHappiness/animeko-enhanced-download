@@ -28,6 +28,41 @@ data class MediaCacheSettings(
     val saveDir: String? = null,
 
     /**
+     * 是否把下载完成的剧集自动整理进[下载库][downloadLibraryDir].
+     *
+     * 下载库是面向用户的目录, 与 [saveDir] 的缓存目录相互独立: 缓存继续为做种与播放服务, 下载库里是按番剧/来源/集数
+     * 命名好的文件. 默认开启, 缓存清理不会影响已整理的文件.
+     */
+    val downloadLibraryEnabled: Boolean = true,
+
+    /**
+     * 下载库根目录. 为 `null` 时使用平台默认目录.
+     */
+    val downloadLibraryDir: String? = null,
+
+    /**
+     * 下载库的目录结构.
+     */
+    val downloadLibraryLayout: DownloadLibraryLayoutMode = DownloadLibraryLayoutMode.GROUP_BY_SOURCE,
+
+    /**
+     * 下载库的文件命名方式.
+     */
+    val downloadLibraryNaming: DownloadLibraryNamingMode = DownloadLibraryNamingMode.EPISODE_SORT_AND_NAME,
+
+    /**
+     * 是否生成 Kodi/Jellyfin/Emby 可识别的 `.nfo` 元数据.
+     *
+     * 剧集级 `.nfo` 与视频同名同目录, 番剧级 `tvshow.nfo` 放在番剧文件夹根目录.
+     */
+    val downloadLibraryMediaMetadata: Boolean = false,
+
+    /**
+     * 优先用硬链接写入下载库, 同一分区上不额外占用空间. 关闭或跨分区时退回复制.
+     */
+    val downloadLibraryHardLink: Boolean = true,
+
+    /**
      * 弹幕缓存策略
      * @since 5.3.0
      */

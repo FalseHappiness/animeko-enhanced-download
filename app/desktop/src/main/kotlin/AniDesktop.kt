@@ -238,7 +238,7 @@ object AniDesktop {
             AppInfo(
                 "me",
                 "Him188",
-                if (AniBuildConfigDesktop.isDebug) "Ani-debug" else "Ani",
+                if (AniBuildConfigDesktop.isDebug) "Ani-Enhanced-debug" else "Ani-Enhanced",
             ),
         )
         val dataDir = projectDirectories.data

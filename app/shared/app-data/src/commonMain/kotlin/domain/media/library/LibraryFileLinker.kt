@@ -1,0 +1,57 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.app.domain.media.library
+
+/**
+ * 把已下载完成的视频放进下载库时使用的文件操作.
+ *
+ * 下载库是面向用户的目录, 而缓存的原始文件仍需保留给 BT 做种与播放, 所以默认用硬链接:
+ * 同一文件系统上两个路径指向同一份数据, 不额外占用空间, 重命名、排序、复制都不受影响.
+ */
+interface LibraryFileLinker {
+    /**
+     * 把 [sourcePath] 的内容放到 [targetPath].
+     *
+     * 目标已存在且大小一致时直接返回 [LibraryLinkResult.ALREADY_PRESENT], 使重复触发幂等.
+     */
+    suspend fun linkOrCopy(
+        sourcePath: String,
+        targetPath: String,
+        preferHardLink: Boolean,
+    ): LibraryLinkResult
+
+    /**
+     * 写入一个文本文件 (例如 `.nfo`). 已存在时覆盖, 内容短小, 每次导出都重写没有问题.
+     */
+    suspend fun writeText(targetPath: String, content: String): Boolean
+
+    /**
+     * 创建目录, 返回是否可写.
+     */
+    suspend fun ensureDirectory(path: String): Boolean
+}
+
+sealed class LibraryLinkResult {
+    /** 硬链接成功, 未额外占用空间. */
+    data object Linked : LibraryLinkResult()
+
+    /** 复制成功 (跨文件系统硬链接不可用时). */
+    data object Copied : LibraryLinkResult()
+
+    /** 目标已存在且大小与原文件一致, 无需处理. */
+    data object AlreadyPresent : LibraryLinkResult()
+
+    /**
+     * 目标已存在但内容不同 (例如另一个分辨率的同一集). 调用方应换一个文件名, 不要覆盖已有文件.
+     */
+    data object Conflict : LibraryLinkResult()
+
+    data class Failed(val message: String?) : LibraryLinkResult()
+}

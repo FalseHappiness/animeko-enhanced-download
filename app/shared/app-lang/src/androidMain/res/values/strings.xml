@@ -1936,6 +1936,22 @@
     <string name="settings_mediasource_jsonapi_unknown_variables">Unknown variables: %1$s</string>
     <string name="settings_mediasource_jsonapi_play_open_video">Open video URL</string>
     <string name="settings_mediasource_jsonapi_play_copy">Copy</string>
+    <string name="settings_download_library_title">Download library</string>
+    <string name="settings_download_library_description">After a download completes, videos are organized into a chosen folder by anime, producing a tidy structure that is easy to sort and copy. The library is separate from the cache directory, so clearing the cache never deletes library files.</string>
+    <string name="settings_download_library_enable">Organize into download library</string>
+    <string name="settings_download_library_location">Download library folder</string>
+    <string name="settings_download_library_location_description">Videos are organized into this folder. Existing files are never deleted.</string>
+    <string name="settings_download_library_choose_directory">Choose folder</string>
+    <string name="settings_download_library_open">Open download library folder</string>
+    <string name="settings_download_library_layout">Folder structure</string>
+    <string name="settings_download_library_layout_description">By source: Anime / Source / Episode, all videos of the same anime and source together. Media center: Anime / Season / SxxExx, recognized by Kodi, Jellyfin and Emby.</string>
+    <string name="settings_download_library_naming">File naming</string>
+    <string name="settings_download_library_metadata">Generate media center metadata</string>
+    <string name="settings_download_library_metadata_description">Write a .nfo next to each video plus a show-level tvshow.nfo with the subject and episode IDs, so Kodi, Jellyfin and Emby can scrape the library.</string>
+    <string name="settings_download_library_hardlink">Prefer hard links</string>
+    <string name="settings_download_library_hardlink_description">On the same disk hard links take no extra space and finish instantly; across disks or unsupported filesystems it falls back to copying.</string>
+    <string name="settings_download_library_organize">Organize all completed downloads now</string>
+    <string name="settings_download_library_organize_result">%1$s written, %2$s skipped, %3$s failed, %4$s metadata files</string>
 </resources>
 
 <!--@formatter:on-->

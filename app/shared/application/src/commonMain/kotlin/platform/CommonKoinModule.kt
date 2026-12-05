@@ -118,6 +118,9 @@ import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.cache.storage.TorrentMediaCacheStorage
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.fetch.MediaSourceManagerImpl
+import me.him188.ani.app.domain.media.library.DownloadLibraryDirProvider
+import me.him188.ani.app.domain.media.library.DownloadLibraryManager
+import me.him188.ani.app.domain.media.library.createLibraryFileLinker
 import me.him188.ani.app.domain.mediasource.codec.MediaSourceCodecManager
 import me.him188.ani.app.domain.mediasource.subscription.MediaSourceSubscriptionRequesterImpl
 import me.him188.ani.app.domain.mediasource.subscription.MediaSourceSubscriptionUpdater
@@ -496,6 +499,16 @@ private fun KoinApplication.otherModules(
                 },
                 backgroundScope = coroutineScope.childScope(),
             )
+        }
+
+        single<DownloadLibraryManager> {
+            DownloadLibraryManager(
+                downloads = get(),
+                mediaCacheSettings = settingsRepository.mediaCacheSettings,
+                linker = createLibraryFileLinker(),
+                defaultLibraryDir = get<DownloadLibraryDirProvider>().defaultDir,
+                parentScope = coroutineScope,
+            ).also { it.start() }
         }
     } else {
         single<MediaDownloadManager> {

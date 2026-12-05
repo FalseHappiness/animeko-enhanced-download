@@ -28,6 +28,7 @@ import me.him188.ani.app.domain.media.cache.engine.HttpMediaCacheEngine
 import me.him188.ani.app.domain.media.cache.engine.TorrentEngineAccess
 import me.him188.ani.app.domain.media.cache.engine.TorrentMediaCacheEngine
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
+import me.him188.ani.app.domain.media.library.DownloadLibraryDirProvider
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.resolver.AndroidWebMediaResolver
@@ -106,6 +107,17 @@ fun getAndroidModules(
 
         object : MediaSaveDirProvider {
             override val saveDir: String = saveDir
+        }
+    }
+
+    single<DownloadLibraryDirProvider> {
+        val context = androidContext()
+        // Android 11 起应用无法自由写入公共目录, 默认放在应用自己的外部目录, 可在设置页改成应用有权访问的路径.
+        object : DownloadLibraryDirProvider {
+            override val defaultDir: String =
+                (context.getExternalFilesDir(null) ?: context.filesDir)
+                    .resolve("download-library")
+                    .absolutePath
         }
     }
 

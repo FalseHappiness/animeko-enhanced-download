@@ -119,5 +119,6 @@ actual fun SettingsScope.CacheDirectoryGroup(state: CacheDirectoryGroupState) {
             },
         )
     }
+    DownloadLibrarySettings(state.downloadLibraryGroupState)
     DanmakuCacheSettings(state)
 }
