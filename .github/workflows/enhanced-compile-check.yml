@@ -1,0 +1,60 @@
+# 仅用于快速自查编译错误：编译桌面与 Android 全部源码，不打包
+name: Enhanced Compile Check
+on:
+  workflow_dispatch: {}
+concurrency:
+  group: 'enhanced-compile-check'
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+    - name: Enable Swap
+      run: |
+        sudo fallocate -l 10G /swapfile
+        sudo chmod 600 /swapfile
+        sudo mkswap /swapfile
+        sudo swapon /swapfile
+    - name: Get JBR
+      env:
+        RUNNER_TOOL_CACHE: ${{ runner.tool_cache }}
+        JBR_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz'
+        JBR_CHECKSUM_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz.checksum'
+      shell: bash
+      run: python .github/workflows/download_jbr.py
+      id: jbr
+    - name: Setup JBR 21
+      uses: gmitch215/setup-java@6d2c5e1f82f180ae79f799f0ed6e3e5efb4e664d
+      with:
+        java-version: '21'
+        distribution: 'jdkfile'
+        jdkFile: ${{ steps.jbr.outputs.jbrLocation }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Local properties
+      run: |
+        rm -f local.properties
+        echo "ani.android.abis=arm64-v8a" >> local.properties
+        echo "kotlin.native.ignoreDisabledTargets=true" >> local.properties
+        echo "jvm.toolchain.version=21" >> local.properties
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v3
+      with:
+        cache-disabled: 'true'
+    - name: Download dependencies
+      continue-on-error: true
+      timeout-minutes: 180
+      run: ./gradlew "--stacktrace" "-Dfile.encoding=UTF-8" "-Dorg.gradle.jvmargs=-Xmx8g -Dkotlin.daemon.jvm.options=-Xmx6g" "-Dkotlin.daemon.jvm.options=-Xmx6g"
+    - name: Compile desktop
+      timeout-minutes: 60
+      run: ./gradlew :app:desktop:compileKotlin "--stacktrace" "-Dfile.encoding=UTF-8" "-Dorg.gradle.jvmargs=-Xmx8g -Dkotlin.daemon.jvm.options=-Xmx6g" "-Dkotlin.daemon.jvm.options=-Xmx6g"
+    - name: Compile android (default)
+      timeout-minutes: 60
+      run: ./gradlew :app:android:compileDefaultDebugKotlin "--stacktrace" "-Dfile.encoding=UTF-8" "-Dorg.gradle.jvmargs=-Xmx8g -Dkotlin.daemon.jvm.options=-Xmx6g" "-Dkotlin.daemon.jvm.options=-Xmx6g"
+    - name: Compile android (tv)
+      timeout-minutes: 60
+      run: ./gradlew :app:android:compileTvDebugKotlin "--stacktrace" "-Dfile.encoding=UTF-8" "-Dorg.gradle.jvmargs=-Xmx8g -Dkotlin.daemon.jvm.options=-Xmx6g" "-Dkotlin.daemon.jvm.options=-Xmx6g"
