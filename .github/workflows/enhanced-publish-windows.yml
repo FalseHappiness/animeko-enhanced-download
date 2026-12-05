@@ -37,7 +37,15 @@ jobs:
           path: dist
 
       - name: Show files
-        run: ls -lhR dist
+        run: ls -lh dist | head -30
+
+      # Build 工作流上传的 artifact 是解压后的程序目录, 这里重新打成压缩包再发布
+      - name: Repack zip
+        run: |
+          cd dist
+          zip -q -r "../${{ inputs.artifact }}" .
+          cd ..
+          ls -lh "${{ inputs.artifact }}"
 
       - name: Publish release asset
         uses: softprops/action-gh-release@v2
@@ -48,7 +56,7 @@ jobs:
             从 Build 工作流 run [${{ inputs.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ inputs.run_id }}) 转贴的 Windows 包。
             这是增强版 (可自定义下载库目录、按番剧/来源分目录、按集命名、可选媒体中心元数据、下载后校验)。
             与原版安装目录、数据目录都不同, 可以共存。
-          files: dist/${{ inputs.artifact }}
+          files: ${{ inputs.artifact }}
           fail_on_unmatched_files: true
           draft: false
           prerelease: true
