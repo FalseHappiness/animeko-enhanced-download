@@ -63,6 +63,18 @@ data class MediaCacheSettings(
     val downloadLibraryHardLink: Boolean = true,
 
     /**
+     * 整理进下载库后校验视频文件结构是否完整, 损坏的会在设置页标出并允许重试.
+     */
+    val downloadLibraryVerify: Boolean = true,
+
+    /**
+     * 校验通过后删除缓存里的原始文件, 避免同一集存两份. 默认开启.
+     *
+     * 开启后 BT 做种会停止, 播放改由下载库中的文件提供.
+     */
+    val downloadLibraryDeleteSource: Boolean = true,
+
+    /**
      * 弹幕缓存策略
      * @since 5.3.0
      */

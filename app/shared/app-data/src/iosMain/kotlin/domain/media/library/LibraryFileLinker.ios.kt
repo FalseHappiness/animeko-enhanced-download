@@ -22,4 +22,9 @@ actual fun createLibraryFileLinker(): LibraryFileLinker = object : LibraryFileLi
     override suspend fun writeText(targetPath: String, content: String): Boolean = false
 
     override suspend fun ensureDirectory(path: String): Boolean = false
+
+    override suspend fun deleteFile(path: String): Boolean = false
+
+    override suspend fun probeVideo(path: String, expectedExtension: String): VideoProbeResult =
+        VideoProbeResult(false, 0L, "Download library is not supported on iOS")
 }

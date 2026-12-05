@@ -22,6 +22,7 @@ import kotlinx.io.files.Path
 import me.him188.ani.app.data.models.preference.MediaCacheSettings
 import me.him188.ani.app.data.repository.user.Settings
 import me.him188.ani.app.domain.media.cache.MediaCacheState
+import me.him188.ani.app.domain.media.resolver.EpisodeMetadata
 import me.him188.ani.app.domain.media.download.MediaDownload
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.datasources.api.Media
@@ -49,11 +50,43 @@ data class DownloadLibraryReport(
     /** 已经存在且大小一致, 无需处理的视频数量. */
     val skipped: Int = 0,
     val failed: Int = 0,
+    /** 已写入但校验不通过 (无法播放) 的视频数量. */
+    val broken: Int = 0,
+    /** 校验通过后删除的源缓存数量. */
+    val deletedSources: Int = 0,
     /** 写入的元数据文件数量, 例如 `.nfo`. */
     val metadataFiles: Int = 0,
     val rootDir: String = "",
 ) {
     val total: Int get() = exported + skipped + failed
+}
+
+/**
+ * 一个校验不通过 (下载后无法播放) 的剧集.
+ *
+ * 出现在这里意味着文件已经写进下载库, 但结构损坏; 源缓存被保留, 方便用户重试或换源.
+ */
+data class DownloadLibraryIssue(
+    val cacheId: String,
+    val subjectId: String,
+    val episodeId: String,
+    val subjectName: String,
+    val episodeSort: String,
+    val episodeName: String,
+    /** 下载库中的文件路径. */
+    val path: String,
+    /** 来源名称, 例如字幕组或数据源 id. */
+    val sourceName: String,
+    /** 校验失败原因, 展示给用户. */
+    val reason: String,
+    val sizeBytes: Long = 0L,
+) {
+    val displayName: String
+        get() = if (episodeName.isBlank() || episodeName == episodeSort) {
+            "$subjectName $episodeSort"
+        } else {
+            "$subjectName $episodeSort $episodeName"
+        }
 }
 
 /**
@@ -66,6 +99,8 @@ operator fun DownloadLibraryReport.plus(other: DownloadLibraryReport): DownloadL
         copied = copied + other.copied,
         skipped = skipped + other.skipped,
         failed = failed + other.failed,
+        broken = broken + other.broken,
+        deletedSources = deletedSources + other.deletedSources,
         metadataFiles = metadataFiles + other.metadataFiles,
         rootDir = other.rootDir.ifEmpty { rootDir },
     )
@@ -106,6 +141,10 @@ class DownloadLibraryManager(
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    /** 下载后校验不通过, 无法播放的剧集. 用户在设置页可重试或删除. */
+    private val _issues = MutableStateFlow<List<DownloadLibraryIssue>>(emptyList())
+    val issues: StateFlow<List<DownloadLibraryIssue>> = _issues.asStateFlow()
 
     private var started = false
 
@@ -248,8 +287,12 @@ class DownloadLibraryManager(
             naming = settings.downloadLibraryNaming,
         )
 
-        val target = appendRelative(root, relative, suffixIndex = 0)
-        var result = linker.linkOrCopy(localFile.filePath, target.absolutePath, settings.downloadLibraryHardLink)
+        var writtenTarget = appendRelative(root, relative, suffixIndex = 0)
+        var result = linker.linkOrCopy(
+            localFile.filePath,
+            writtenTarget.absolutePath,
+            settings.downloadLibraryHardLink,
+        )
         if (result is LibraryLinkResult.Conflict) {
             // 同一集已存在另一份内容 (不同分辨率/不同字幕), 换一个带序号的文件名, 不覆盖已有文件.
             var index = 2
@@ -258,6 +301,7 @@ class DownloadLibraryManager(
                 val attempt = linker.linkOrCopy(localFile.filePath, variant.absolutePath, settings.downloadLibraryHardLink)
                 if (attempt !is LibraryLinkResult.Conflict) {
                     result = attempt
+                    writtenTarget = variant
                     break
                 }
                 index++
@@ -281,7 +325,7 @@ class DownloadLibraryManager(
             }
         }
 
-        return when (result) {
+        val baseReport = when (result) {
             LibraryLinkResult.Linked -> DownloadLibraryReport(
                 exported = 1,
                 linked = 1,
@@ -303,20 +347,150 @@ class DownloadLibraryManager(
             )
 
             is LibraryLinkResult.Failed -> {
-                logger.warn { "Failed to write ${target.absolutePath} into download library: ${result.message}" }
+                logger.warn { "Failed to write ${writtenTarget.absolutePath} into download library: ${result.message}" }
                 DownloadLibraryReport(failed = 1, metadataFiles = metadataFiles, rootDir = root)
             }
 
             LibraryLinkResult.Conflict -> {
-                logger.warn { "Too many conflicts for ${target.absolutePath}, skip library export" }
+                logger.warn { "Too many conflicts for ${writtenTarget.absolutePath}, skip library export" }
                 DownloadLibraryReport(failed = 1, metadataFiles = metadataFiles, rootDir = root)
             }
-        }.also {
+        }
+
+        if (baseReport.failed > 0) {
+            return baseReport
+        }
+
+        // 校验: 下载完整不等于文件可用, 容器损坏的必须让用户看到并能重试.
+        val probe = if (settings.downloadLibraryVerify) {
+            linker.probeVideo(writtenTarget.absolutePath, extension)
+        } else {
+            VideoProbeResult(true, 0L)
+        }
+
+        if (!probe.ok) {
+            val issue = DownloadLibraryIssue(
+                cacheId = download.id,
+                subjectId = metadata.subjectId,
+                episodeId = metadata.episodeId,
+                subjectName = metadata.subjectNameCN ?: metadata.subjectNames.firstOrNull() ?: "未知番剧",
+                episodeSort = metadata.episodeSort.toString(),
+                episodeName = metadata.episodeName,
+                path = writtenTarget.absolutePath,
+                sourceName = media.mediaSourceId,
+                reason = probe.reason ?: "文件结构不完整",
+                sizeBytes = probe.sizeBytes,
+            )
+            upsertIssue(issue)
+            logger.warn { "Video integrity check failed for ${download.id}: ${issue.reason}" }
+            return baseReport.copy(broken = 1)
+        }
+
+        removeIssue(download.id)
+
+        // 校验通过: 默认删掉缓存里的原始文件, 不再存两份.
+        var deletedSources = 0
+        if (settings.downloadLibraryDeleteSource) {
+            val deleted = try {
+                downloads.delete(download)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to delete source cache of ${download.id} after export" }
+                false
+            }
+            if (deleted) deletedSources = 1
+        }
+
+        return baseReport.copy(deletedSources = deletedSources).also {
             logger.info {
-                "Download library export: ${download.id} -> $target, " +
-                        "linked=${it.linked}, copied=${it.copied}, skipped=${it.skipped}, failed=${it.failed}"
+                "Download library export: ${download.id} -> ${writtenTarget.absolutePath}, " +
+                        "linked=${it.linked}, copied=${it.copied}, skipped=${it.skipped}, " +
+                        "broken=${it.broken}, deletedSources=${it.deletedSources}"
             }
         }
+    }
+
+    private fun upsertIssue(issue: DownloadLibraryIssue) {
+        _issues.value = _issues.value.filterNot { it.cacheId == issue.cacheId } + issue
+    }
+
+    /** 用户忽略某条问题, 或者重新下载成功后清除. */
+    fun removeIssue(cacheId: String) {
+        if (_issues.value.none { it.cacheId == cacheId }) return
+        _issues.value = _issues.value.filterNot { it.cacheId == cacheId }
+    }
+
+    fun removeIssues(cacheIds: Collection<String>) {
+        if (cacheIds.isEmpty()) return
+        val keys = cacheIds.toSet()
+        _issues.value = _issues.value.filterNot { it.cacheId in keys }
+    }
+
+    /**
+     * 按原来的来源重新下载一集: 先删掉缓存记录与损坏的下载库文件, 再用同一个 [Media] 重新创建下载.
+     */
+    suspend fun retryIssue(issue: DownloadLibraryIssue, deleteLibraryFile: Boolean = true): Boolean {
+        val download = downloads.findDownload(issue.cacheId)
+        val media = download?.origin
+        val metadata = download?.metadata
+        if (deleteLibraryFile) {
+            runCatching { linker.deleteFile(issue.path) }
+        }
+        if (download == null || media == null || metadata == null) {
+            removeIssue(issue.cacheId)
+            return false
+        }
+        downloads.delete(download)
+        removeIssue(issue.cacheId)
+        return try {
+            downloads.createDownload(
+                media = media,
+                metadata = metadata,
+                episodeMetadata = EpisodeMetadata(
+                    title = metadata.episodeName,
+                    ep = metadata.episodeEp,
+                    sort = metadata.episodeSort,
+                ),
+            )
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to retry download ${issue.cacheId}" }
+            false
+        }
+    }
+
+    /**
+     * 批量按原来源重试, 返回成功的数量.
+     */
+    suspend fun retryIssues(issues: List<DownloadLibraryIssue>): Int {
+        var succeeded = 0
+        for (issue in issues) {
+            if (retryIssue(issue)) succeeded++
+        }
+        return succeeded
+    }
+
+    /**
+     * 只删除: 清掉缓存记录与下载库里的损坏文件, 不重新下载.
+     */
+    suspend fun deleteIssue(issue: DownloadLibraryIssue): Boolean {
+        downloads.findDownload(issue.cacheId)?.let {
+            runCatching { downloads.delete(it) }
+        }
+        val removed = runCatching { linker.deleteFile(issue.path) }.getOrDefault(false)
+        removeIssue(issue.cacheId)
+        return removed
+    }
+
+    suspend fun deleteIssues(issues: List<DownloadLibraryIssue>): Int {
+        var count = 0
+        for (issue in issues) {
+            if (deleteIssue(issue)) count++
+        }
+        return count
     }
 
     /**

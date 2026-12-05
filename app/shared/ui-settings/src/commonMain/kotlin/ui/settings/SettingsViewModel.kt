@@ -57,6 +57,7 @@ import me.him188.ani.app.domain.foundation.HttpClientProvider
 import me.him188.ani.app.domain.foundation.get
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.library.DownloadLibraryDirProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.mediasource.codec.MediaSourceCodecManager
 import me.him188.ani.app.domain.mediasource.codec.serializeSubscriptionToString
@@ -171,6 +172,10 @@ open class SettingsViewModel : AbstractSettingsViewModel(), KoinComponent {
         mediaCacheSettingsState = mediaCacheSettingsState,
         defaultLibraryDir = runCatching { getKoin().get<DownloadLibraryDirProvider>().defaultDir }.getOrDefault(""),
         onOrganizeAll = { downloadLibraryManager?.let { manager -> manager.organizeAll() } },
+        issues = downloadLibraryManager?.issues ?: MutableStateFlow(emptyList()),
+        onRetryIssues = { list -> downloadLibraryManager?.retryIssues(list) ?: 0 },
+        onDeleteIssues = { list -> downloadLibraryManager?.deleteIssues(list) ?: 0 },
+        onDismissIssues = { ids -> downloadLibraryManager?.removeIssues(ids) },
     )
 
     val cacheDirectoryGroupState = CacheDirectoryGroupState(

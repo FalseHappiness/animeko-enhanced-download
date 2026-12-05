@@ -86,6 +86,101 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             false
         }
     }
+
+    override suspend fun deleteFile(path: String): Boolean = withContext(Dispatchers.IO_) {
+        try {
+            val file: Path = Paths.get(path)
+            Files.exists(file) && Files.deleteIfExists(file)
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    override suspend fun probeVideo(path: String, expectedExtension: String): VideoProbeResult = withContext(Dispatchers.IO_) {
+        try {
+            val file: Path = Paths.get(path)
+            if (!Files.exists(file)) {
+                return@withContext VideoProbeResult(false, 0L, "文件不存在")
+            }
+            val size = Files.size(file)
+            if (size < MIN_VIDEO_BYTES) {
+                return@withContext VideoProbeResult(false, size, "文件过小 (${size / 1024} KB), 疑似未下载完整")
+            }
+            val head = readHead(file, 64 * 1024)
+            val tail = readTail(file, 4L * 1024 * 1024)
+            val ext = expectedExtension.lowercase()
+
+            fun startsWith(vararg magic: Byte): Boolean =
+                head.size >= magic.size && magic.indices.all { head[it] == magic[it] }
+
+            fun contains(haystack: ByteArray, needle: String): Boolean {
+                val n = needle.toByteArray(Charsets.ISO_8859_1)
+                if (n.size > haystack.size) return false
+                outer@ for (i in 0..haystack.size - n.size) {
+                    for (j in n.indices) if (haystack[i + j] != n[j]) continue@outer
+                    return true
+                }
+                return false
+            }
+
+            when {
+                // MKV / WebM: EBML 头 1A 45 DF A3
+                startsWith(0x1A, 0x45, 0xDF, 0xA3) -> {
+                    return@withContext if (contains(head, "Segment")) {
+                        VideoProbeResult(true, size)
+                    } else {
+                        VideoProbeResult(false, size, "MKV/WebM 容器缺少 Segment 段, 文件可能被截断")
+                    }
+                }
+                // MP4 / MOV: 第 5-8 字节是 ftyp
+                head.size >= 12 && contains(head.copyOfRange(0, 12), "ftyp") -> {
+                    // 索引 moov 可能在文件头 (faststart) 也可能在尾部, 两处都找不到说明文件不完整
+                    val hasMoov = contains(head, "moov") || contains(tail, "moov")
+                    return@withContext if (hasMoov) {
+                        VideoProbeResult(true, size)
+                    } else {
+                        VideoProbeResult(false, size, "MP4 缺少 moov 索引, 通常意味着下载中断或转码失败")
+                    }
+                }
+                startsWith(0x46, 0x4C, 0x56) -> return@withContext VideoProbeResult(true, size) // FLV
+                head.isNotEmpty() && head[0] == 0x47.toByte() -> return@withContext VideoProbeResult(true, size) // MPEG-TS
+                else -> {
+                    return@withContext if (size >= 8L * 1024 * 1024) {
+                        // 无法识别的容器但体积正常, 不阻断用户, 只记录
+                        VideoProbeResult(true, size, "未能识别容器格式 (扩展名 .$ext)")
+                    } else {
+                        VideoProbeResult(false, size, "无法识别的视频容器, 且体积偏小")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            VideoProbeResult(false, 0L, e.message ?: e::class.simpleName)
+        }
+    }
+
+    private fun readHead(file: Path, length: Int): ByteArray =
+        Files.newInputStream(file).use { input ->
+            val buffer = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val n = input.read(buffer, read, length - read)
+                if (n <= 0) break
+                read += n
+            }
+            buffer.copyOf(read)
+        }
+
+    private fun readTail(file: Path, length: Long): ByteArray =
+        java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+            val size = raf.length()
+            val start = (size - length).coerceAtLeast(0L)
+            val buffer = ByteArray((size - start).toInt())
+            raf.seek(start)
+            raf.readFully(buffer)
+            buffer
+        }
 }
 
 actual fun createLibraryFileLinker(): LibraryFileLinker = JvmLibraryFileLinker()
+
+private const val MIN_VIDEO_BYTES = 1024L * 1024L

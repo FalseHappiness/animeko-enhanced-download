@@ -36,7 +36,30 @@ interface LibraryFileLinker {
      * 创建目录, 返回是否可写.
      */
     suspend fun ensureDirectory(path: String): Boolean
+
+    /**
+     * 删除一个文件 (用于清理损坏的下载库文件). 文件不存在时返回 `false`.
+     */
+    suspend fun deleteFile(path: String): Boolean
+
+    /**
+     * 校验一个视频文件的结构是否完整、能否正常播放.
+     *
+     * 只做容器级别的检查 (是否为空、扩展名与文件头是否匹配、MP4 是否有 `moov` 索引等),
+     * 不解码, 因此很快, 只在下载完成整理时调用一次.
+     */
+    suspend fun probeVideo(path: String, expectedExtension: String): VideoProbeResult
 }
+
+/**
+ * 视频文件结构校验结果.
+ */
+data class VideoProbeResult(
+    val ok: Boolean,
+    val sizeBytes: Long = 0L,
+    /** 校验失败时的简短原因, 展示给用户. */
+    val reason: String? = null,
+)
 
 sealed class LibraryLinkResult {
     /** 硬链接成功, 未额外占用空间. */
