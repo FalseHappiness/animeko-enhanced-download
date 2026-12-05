@@ -11,9 +11,11 @@ package me.him188.ani.app.domain.media.library
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.him188.ani.utils.coroutines.IO_
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 
@@ -30,8 +32,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         preferHardLink: Boolean,
     ): LibraryLinkResult = withContext(Dispatchers.IO_) {
         try {
-            val source = Path(sourcePath)
-            val target = Path(targetPath)
+            val source: Path = Paths.get(sourcePath)
+            val target: Path = Paths.get(targetPath)
             if (!Files.exists(source)) {
                 return@withContext LibraryLinkResult.Failed("源文件不存在: $sourcePath")
             }
@@ -46,9 +48,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 
             if (preferHardLink) {
                 val linked = runCatching {
-                    source.toRealPath().let { realSource ->
-                        Files.createLink(target, realSource)
-                    }
+                    Files.createLink(target, Files.toRealPath(source))
                 }.isSuccess
                 if (linked) return@withContext LibraryLinkResult.Linked
             }
@@ -62,7 +62,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 
     override suspend fun writeText(targetPath: String, content: String): Boolean = withContext(Dispatchers.IO_) {
         try {
-            val target = Path(targetPath)
+            val target: Path = Paths.get(targetPath)
             target.parent?.let { Files.createDirectories(it) }
             Files.write(
                 target,
@@ -79,7 +79,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 
     override suspend fun ensureDirectory(path: String): Boolean = withContext(Dispatchers.IO_) {
         try {
-            val dir = Path(path)
+            val dir: Path = Paths.get(path)
             Files.createDirectories(dir)
             Files.isDirectory(dir) && Files.isWritable(dir)
         } catch (e: Exception) {
