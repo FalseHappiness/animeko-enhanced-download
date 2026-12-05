@@ -29,6 +29,7 @@ import me.him188.ani.app.navigation.NoopBrowserNavigator
 import me.him188.ani.app.platform.AppTerminator
 import me.him188.ani.app.platform.ContextMP
 import me.him188.ani.app.platform.findActivity
+import me.him188.ani.app.domain.media.library.DownloadLibraryDirProvider
 import me.him188.ani.app.tools.update.AndroidUpdateInstaller
 import me.him188.ani.app.tools.update.UpdateInstaller
 import org.koin.android.ext.koin.androidContext
@@ -64,6 +65,16 @@ fun getTvAndroidModules() = module {
                     ),
                 ),
         )
+    }
+
+    single<DownloadLibraryDirProvider> {
+        val context = androidContext()
+        object : DownloadLibraryDirProvider {
+            override val defaultDir: String =
+                (context.getExternalFilesDir(null) ?: context.filesDir)
+                    .resolve("download-library")
+                    .absolutePath
+        }
     }
 
     single<UpdateInstaller> { AndroidUpdateInstaller() }

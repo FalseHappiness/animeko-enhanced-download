@@ -38,10 +38,10 @@ import me.him188.ani.app.ui.lang.settings_download_library_organize_result
 import me.him188.ani.app.ui.lang.settings_download_library_title
 import me.him188.ani.app.ui.settings.framework.SettingsState
 import me.him188.ani.app.ui.settings.framework.components.DropdownItem
-import me.him188.ani.app.ui.settings.framework.components.HorizontalDividerItem
 import me.him188.ani.app.ui.settings.framework.components.RowButtonItem
 import me.him188.ani.app.ui.settings.framework.components.SettingsScope
 import me.him188.ani.app.ui.settings.framework.components.SwitchItem
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
 @Stable
@@ -152,12 +152,10 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                         tasker.launch {
                             val report = state.onOrganizeAll()
                             if (report == null) {
-                                toaster.toast(
-                                    stringResource(Lang.settings_download_library_organize_result, 0, 0, 0, 0),
-                                )
+                                toaster.toast(getString(Lang.settings_download_library_organize_result, 0, 0, 0, 0))
                             } else {
                                 toaster.toast(
-                                    stringResource(
+                                    getString(
                                         Lang.settings_download_library_organize_result,
                                         report.linked + report.copied,
                                         report.skipped,

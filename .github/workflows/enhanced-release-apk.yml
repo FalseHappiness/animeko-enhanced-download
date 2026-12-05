@@ -1,0 +1,78 @@
+name: 'Enhanced Release APK'
+
+on:
+  workflow_dispatch: {}
+
+concurrency:
+  group: 'enhanced-release-apk-${{ github.ref }}'
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: 'Build signed arm64-v8a APK'
+    runs-on: 'ubuntu-24.04'
+    steps:
+      - uses: 'actions/checkout@v4'
+        with:
+          submodules: 'recursive'
+
+      - name: 'Enable Swap'
+        run: |
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+
+      - id: 'jbr'
+        name: 'Get JBR (Linux)'
+        env:
+          RUNNER_TOOL_CACHE: '${{ runner.tool_cache }}'
+          JBR_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz'
+          JBR_CHECKSUM_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz.checksum'
+        shell: 'bash'
+        run: 'python .github/workflows/download_jbr.py'
+
+      - name: 'Setup JBR 21'
+        uses: 'gmitch215/setup-java@6d2c5e1f82f180ae79f799f0ed6e3e5efb4e664d'
+        with:
+          java-version: '21'
+          distribution: 'jdkfile'
+          jdkFile: '${{ steps.jbr.outputs.jbrLocation }}'
+
+      - name: 'Generate local.properties and signing key'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          rm -f local.properties
+          keytool -genkeypair -v -keystore "$PWD/enhanced-release.jks" \
+            -alias animeko-enhanced -keyalg RSA -keysize 4096 -validity 10000 \
+            -storepass animeko-enhanced -keypass animeko-enhanced \
+            -dname "CN=Animeko Enhanced, OU=Enhanced, O=FalseHappiness, L=Nanning, S=Guangxi, C=CN"
+          {
+            echo "ani.android.abis=arm64-v8a"
+            echo "kotlin.native.ignoreDisabledTargets=true"
+            echo "jvm.toolchain.version=21"
+            echo "signing_release_storeFileFromRoot=enhanced-release.jks"
+            echo "signing_release_storePassword=animeko-enhanced"
+            echo "signing_release_keyAlias=animeko-enhanced"
+            echo "signing_release_keyPassword=animeko-enhanced"
+          } >> local.properties
+
+      - name: 'Setup Gradle'
+        uses: 'gradle/actions/setup-gradle@v3'
+
+      - name: 'Assemble release APK'
+        run: './gradlew :app:android:assembleDefaultRelease --stacktrace -Dorg.gradle.jvmargs=-Xmx4g -Dkotlin.daemon.jvm.options=-Xmx3g'
+
+      - name: 'Collect APK'
+        run: |
+          mkdir -p dist
+          cp app/android/build/outputs/apk/default/release/android-default-arm64-v8a-release.apk dist/animeko-enhanced-arm64-v8a-release.apk 2>/dev/null || cp app/android/build/outputs/apk/default/release/*.apk dist/
+          ls -la dist
+
+      - name: 'Upload APK'
+        uses: 'actions/upload-artifact@v4'
+        with:
+          name: 'animeko-enhanced-arm64-v8a-release.apk'
+          path: 'dist/*.apk'
+          if-no-files-found: 'error'

@@ -34,6 +34,7 @@ import me.him188.ani.app.data.persistent.database.dao.TorrentCacheEpisodeEntity
 import me.him188.ani.app.data.persistent.database.dao.TorrentCacheInfoEntity
 import me.him188.ani.app.domain.media.cache.engine.MediaCacheEngineKey
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
+import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.torrent.service.AniTorrentService
 import me.him188.ani.app.domain.torrent.service.PikPakCacheServiceController
 import me.him188.ani.app.domain.torrent.service.TorrentServiceConnectionManager
@@ -153,6 +154,8 @@ class AniApplication : Application() {
         startupTimeMonitor.mark(StepName.Modules)
 
         val koin = getKoin()
+        // 创建下载库整理服务, 使其开始监听下载完成事件
+        runCatching { koin.get<DownloadLibraryManager>() }
         val analyticsInitializer = launchTelemetryInitialization(scope, applicationContext, koin)
 
         // torrent_cache rows carry no engine; MediaCacheSave.engine says which engine owns a media.

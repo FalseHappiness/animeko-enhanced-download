@@ -82,6 +82,7 @@ import me.him188.ani.app.platform.create
 import me.him188.ani.app.platform.createAppRootCoroutineScope
 import me.him188.ani.app.platform.currentAniBuildConfig
 import me.him188.ani.app.platform.getCommonKoinModule
+import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.platform.startCommonKoinModule
 import me.him188.ani.app.platform.trace.recordAppStart
 import me.him188.ani.app.platform.window.HandleWindowsWindowProc
@@ -311,6 +312,8 @@ object AniDesktop {
             modules(getCommonKoinModule({ context }, coroutineScope))
             modules(getDesktopModules({ context }, coroutineScope))
         }.startCommonKoinModule(context, coroutineScope)
+        // 创建下载库整理服务, 使其开始监听下载完成事件
+        koin.koin.get<DownloadLibraryManager>()
         startupTimeMonitor.mark(StepName.Modules)
 
         // Startup ok, run test task if needed
