@@ -48,7 +48,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 
             if (preferHardLink) {
                 val linked = runCatching {
-                    Files.createLink(target, Files.toRealPath(source))
+                    Files.createLink(target, source.toRealPath())
                 }.isSuccess
                 if (linked) return@withContext LibraryLinkResult.Linked
             }
