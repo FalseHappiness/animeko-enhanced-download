@@ -125,7 +125,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 
             when {
                 // MKV / WebM: EBML 头 1A 45 DF A3
-                startsWith(0x1A, 0x45, 0xDF, 0xA3) -> {
+                startsWith(0x1A.toByte(), 0x45.toByte(), 0xDF.toByte(), 0xA3.toByte()) -> {
                     return@withContext if (contains(head, "Segment")) {
                         VideoProbeResult(true, size)
                     } else {
@@ -142,7 +142,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                         VideoProbeResult(false, size, "MP4 缺少 moov 索引, 通常意味着下载中断或转码失败")
                     }
                 }
-                startsWith(0x46, 0x4C, 0x56) -> return@withContext VideoProbeResult(true, size) // FLV
+                startsWith(0x46.toByte(), 0x4C.toByte(), 0x56.toByte()) -> return@withContext VideoProbeResult(true, size) // FLV
                 head.isNotEmpty() && head[0] == 0x47.toByte() -> return@withContext VideoProbeResult(true, size) // MPEG-TS
                 else -> {
                     return@withContext if (size >= 8L * 1024 * 1024) {
