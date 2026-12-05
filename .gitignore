@@ -44,3 +44,7 @@ kls_database.db
 /app/ios/12.4.0
 /app/ios/xcb2.log
 /app/ios/xcodebuild.log
+
+# 签名私钥只在本地/CI 还原, 不入库
+signing/*.jks
+local.properties
