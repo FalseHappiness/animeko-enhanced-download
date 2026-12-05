@@ -66,6 +66,10 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 val source: Path = Paths.get(sourcePath)
                 val target: Path = Paths.get(targetPath)
                 if (!Files.exists(source)) return@withContext LibraryLinkResult.Failed("源文件不存在: $sourcePath")
+                // 源和目标就是同一个文件时不能"移动", 否则会把自己删掉
+                if (runCatching { Files.isSameFile(source, target) }.getOrDefault(false)) {
+                    return@withContext LibraryLinkResult.AlreadyPresent
+                }
                 target.parent?.let { Files.createDirectories(it) }
 
                 if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
