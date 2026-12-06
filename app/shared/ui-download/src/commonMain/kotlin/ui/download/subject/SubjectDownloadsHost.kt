@@ -27,6 +27,7 @@ import me.him188.ani.app.ui.lang.cache_subject_cancel
 import me.him188.ani.app.ui.lang.downloads_operation_failed
 import me.him188.ani.app.ui.mediafetch.MediaSourceInfoProvider
 import org.jetbrains.compose.resources.stringResource
+import me.him188.ani.app.ui.download.rememberDeleteDownloadsHandler
 import org.koin.mp.KoinPlatform
 
 /**
@@ -45,6 +46,7 @@ internal fun SubjectDownloadsHost(
     val context = LocalContext.current
     val uiScope = rememberCoroutineScope()
     val permissionManager = remember { KoinPlatform.getKoin().get<PermissionManager>() }
+    val requestDelete = rememberDeleteDownloadsHandler { ids -> presenter.deleteDownloads(ids) }
     val actions = SubjectDownloadActions(
         download = { episodeId ->
             if (presenter.requestDownload(episodeId)) {
@@ -55,7 +57,7 @@ internal fun SubjectDownloadsHost(
         cancelRequest = presenter::cancelRequest,
         pause = presenter::pauseDownloads,
         resume = presenter::resumeDownloads,
-        delete = presenter::deleteDownloads,
+        delete = requestDelete,
         pauseAll = presenter::pauseAll,
         resumeAll = presenter::resumeAll,
         reload = presenter::reload,

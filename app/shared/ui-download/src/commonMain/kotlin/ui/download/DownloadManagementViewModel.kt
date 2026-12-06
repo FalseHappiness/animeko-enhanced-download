@@ -25,7 +25,9 @@ import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.subject.OfflineSubjectDisplayInfo
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.domain.media.download.DownloadOperation
+import kotlinx.coroutines.launch
 import me.him188.ani.app.domain.media.download.DownloadOperations
+import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.app.ui.download.components.DownloadItem
 import me.him188.ani.app.ui.download.components.SubjectDownloadGroup
@@ -47,6 +49,7 @@ class DownloadManagementViewModel(
     histories: EpisodePlayHistoryRepository,
     operations: DownloadOperations,
     private val presenters: SubjectDownloadsPresenterFactory,
+    private val libraryManager: DownloadLibraryManager? = null,
     coroutineContext: CoroutineContext = EmptyCoroutineContext,
 ) : AbstractViewModel(coroutineContext) {
     private val operationRunner = DownloadOperationRunner(operations, backgroundScope)
@@ -118,7 +121,24 @@ class DownloadManagementViewModel(
 
     fun pauseDownload(item: DownloadItem) = operationRunner.run(setOf(item.id), DownloadOperation.Pause)
     fun resumeDownload(item: DownloadItem) = operationRunner.run(setOf(item.id), DownloadOperation.Resume)
-    fun deleteDownload(item: DownloadItem) = operationRunner.run(setOf(item.id), DownloadOperation.Delete)
+    fun deleteDownload(item: DownloadItem, deleteLibraryFiles: Boolean = false) {
+        deleteDownloads(setOf(item.id), deleteLibraryFiles)
+    }
+
+    /**
+     * @param deleteLibraryFiles 是否同时删除下载库 (用户指定目录) 里的视频文件
+     */
+    fun deleteDownloads(ids: Set<String>, deleteLibraryFiles: Boolean = false) {
+        if (ids.isEmpty()) return
+        if (!deleteLibraryFiles || libraryManager == null) {
+            operationRunner.run(ids, DownloadOperation.Delete)
+            return
+        }
+        backgroundScope.launch {
+            runCatching { libraryManager.deleteEpisodeFiles(ids) }
+            operationRunner.run(ids, DownloadOperation.Delete)
+        }
+    }
 
     /**
      * 批量操作累计的失败数, [dismissOperationFailures] 后归零.

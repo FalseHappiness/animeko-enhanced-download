@@ -174,6 +174,8 @@ fun DownloadManagementScreen(
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val failedOperations by vm.operationFailures.collectAsStateWithLifecycle()
+    // 删除前询问是否连下载目录里的文件一起删
+    val requestDelete = rememberDeleteDownloadsHandler { ids -> vm.deleteDownloads(ids) }
     if (failedOperations > 0) {
         AlertDialog(
             onDismissRequest = vm::dismissOperationFailures,
@@ -187,7 +189,7 @@ fun DownloadManagementScreen(
         onPlay,
         onResume = { vm.resumeDownload(it) },
         onPause = { vm.pauseDownload(it) },
-        onDelete = { vm.deleteDownload(it) },
+        onDelete = { requestDelete(setOf(it.id)) },
         onViewDetail = { onNavigateCacheDetail(it.id) },
         onClickLogin = onClickLogin,
         modifier = modifier,

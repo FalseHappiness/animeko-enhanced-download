@@ -482,6 +482,29 @@ class DownloadLibraryManager(
         sizeBytes = probe.sizeBytes,
     )
 
+    /**
+     * 删除这些缓存对应的下载库文件 (视频与同名 `.nfo`).
+     *
+     * 用于用户在软件内删除下载时选择"同时删除下载目录里的文件". 返回实际删掉的视频数量.
+     */
+    suspend fun deleteEpisodeFiles(cacheIds: Collection<String>): Int {
+        if (cacheIds.isEmpty()) return 0
+        val settings = mediaCacheSettings.flow.first()
+        var deleted = 0
+        for (cacheId in cacheIds) {
+            val path = DownloadLibraryLocations.pathFor(cacheId)
+                ?: downloads.findDownload(cacheId)?.let { locateExistingLibraryFile(it, settings) }
+            if (path != null) {
+                if (linker.deleteFile(path)) deleted++
+                // 同名 .nfo (含 tvshow.nfo 不动, 同目录可能还有别的集)
+                linker.deleteFile(path.substringBeforeLast('.', path) + ".nfo")
+            }
+            DownloadLibraryLocations.remove(cacheId)
+            removeIssue(cacheId)
+        }
+        return deleted
+    }
+
     fun forgetLocation(cacheId: String) {
         DownloadLibraryLocations.remove(cacheId)
     }
