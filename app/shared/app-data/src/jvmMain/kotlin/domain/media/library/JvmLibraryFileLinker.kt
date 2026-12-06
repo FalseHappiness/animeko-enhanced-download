@@ -354,8 +354,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 for (start in starts) {
                     raf.seek(start + headerOffset)
                     val read = raf.read(buffer)
-                    var index = 0
-                    while (index + packetSize <= read) {
+                    var index = 0L
+                    while (index + packetSize <= read.toLong()) {
                         if (buffer[index.toInt()] != 0x47.toByte()) {
                             return@use "TS 在偏移 ${start + index} 处丢失同步字节, 数据损坏"
                         }
