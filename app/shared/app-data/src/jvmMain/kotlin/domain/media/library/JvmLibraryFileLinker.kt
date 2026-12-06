@@ -201,6 +201,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             var pos = 0L
             var hasMoov = false
             var hasMdat = false
+            var moovOffset = -1L
+            var moovSize = 0L
             var boxes = 0
             val header = ByteArray(16)
             while (pos + 8 <= size) {
@@ -218,7 +220,11 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                     boxSize = size - pos
                 }
                 if (boxSize < headerSize) return "MP4 的 `$type` box 尺寸非法 ($boxSize)"
-                if (type == "moov") hasMoov = true
+                if (type == "moov") {
+                    hasMoov = true
+                    moovOffset = pos + headerSize
+                    moovSize = boxSize - headerSize
+                }
                 if (type == "mdat") hasMdat = true
                 val next = pos + boxSize
                 if (next > size) {
@@ -231,8 +237,60 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             if (size - pos > 8) return "MP4 尾部有 ${size - pos} 字节无法解析的数据, 文件不完整"
             if (!hasMoov) return "MP4 缺少 moov 索引, 无法定位音视频数据"
             if (!hasMdat) return "MP4 缺少 mdat 媒体数据段"
-            null
+            probeMoov(raf, moovOffset, moovSize)
         }
+
+    /**
+     * 读 moov 里的轨道数与时长. 没有轨道、或时长为 0 的 mp4 播放器会直接报错.
+     */
+    private fun probeMoov(raf: java.io.RandomAccessFile, offset: Long, boxSize: Long): String? {
+        if (offset < 0 || boxSize <= 0 || boxSize > 64L * 1024 * 1024) return null
+        val content = ByteArray(boxSize.toInt())
+        raf.seek(offset)
+        val read = raf.read(content)
+        if (read <= 0) return "MP4 的 moov 索引读取失败"
+        val data = if (read == content.size) content else content.copyOf(read)
+
+        val trackCount = countOccurrences(data, "trak")
+        if (trackCount == 0) return "MP4 里没有任何轨道 (trak), 播放器无内容可放"
+
+        val mvhd = indexOf(data, "mvhd".toByteArray(Charsets.ISO_8859_1))
+            ?: return null // 少数容器用 mdhd 描述时长, 不阻断
+        val versionOffset = mvhd + 4
+        if (versionOffset + 1 > data.size) return null
+        val version = data[versionOffset].toInt()
+        val duration: Long = if (version == 1) {
+            if (versionOffset + 32 > data.size) return null
+            readUInt64(data, versionOffset + 24)
+        } else {
+            if (versionOffset + 16 > data.size) return null
+            readUInt32(data, versionOffset + 12)
+        }
+        if (duration <= 0L) return "MP4 的时长为 0, 说明音视频数据没有真正写入"
+        return null
+    }
+
+    private fun countOccurrences(haystack: ByteArray, needle: String): Int {
+        val bytes = needle.toByteArray(Charsets.ISO_8859_1)
+        var count = 0
+        var i = 0
+        while (i <= haystack.size - bytes.size) {
+            var match = true
+            for (j in bytes.indices) {
+                if (haystack[i + j] != bytes[j]) {
+                    match = false
+                    break
+                }
+            }
+            if (match) {
+                count++
+                i += bytes.size
+            } else {
+                i++
+            }
+        }
+        return count
+    }
 
     /**
      * Matroska / WebM: 校验 EBML 头与 `Segment` 元素声明的大小.
