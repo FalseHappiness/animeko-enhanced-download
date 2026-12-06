@@ -52,10 +52,17 @@ interface LibraryFileLinker {
     /**
      * 校验一个视频文件的结构是否完整、能否正常播放.
      *
-     * 只做容器级别的检查 (是否为空、扩展名与文件头是否匹配、MP4 是否有 `moov` 索引等),
-     * 不解码, 因此很快, 只在下载完成整理时调用一次.
+     * 做容器级的结构完整性检查, 不解码, 因此很快:
+     * - MP4/MOV: 逐个读取顶层 box, 校验声明的长度与文件实际长度一致 (能被截断检测捕获), 并要求存在 `moov` 与 `mdat`
+     * - MKV/WebM: 校验 EBML 头与 `Segment` 元素声明的长度
+     * - MPEG-TS: 按 188 字节包对齐抽样校验同步字节, 并要求文件长度是包长的整数倍
+     * - [expectedBytes] 大于 0 时, 还会比对实际文件大小, 明显偏小视为截断
      */
-    suspend fun probeVideo(path: String, expectedExtension: String): VideoProbeResult
+    suspend fun probeVideo(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long = -1L,
+    ): VideoProbeResult
 }
 
 /**

@@ -341,6 +341,9 @@ private fun DownloadLibraryIssuesItem(state: DownloadLibraryGroupState) {
                     Spacer(Modifier.width(4.dp))
                     Text("原因: ${issue.reason}")
                     Text("来源: ${issue.sourceName}")
+                    if (issue.sizeBytes > 0) {
+                        Text("文件大小: ${issue.sizeBytes / 1024 / 1024} MB")
+                    }
                     Text("路径: ${issue.path}", style = MaterialTheme.typography.bodySmall)
                 }
             },

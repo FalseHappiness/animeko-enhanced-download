@@ -159,8 +159,19 @@ class DownloadLibraryManager(
         if (started) return
         started = true
         scope.launch {
+            mediaCacheSettings.flow.collect { settings ->
+                // 无论开关状态, 都要把下载库目录登记为受保护路径, 避免缓存清理误删
+                val root = resolveRootDir(settings)
+                DownloadLibraryLocations.setProtectedRoots(listOf(root))
+                DownloadLibraryLocations.attachStore(libraryMapPath(root))
+            }
+        }
+        scope.launch {
             downloads.snapshots().collect { snapshots ->
                 val settings = mediaCacheSettings.flow.first()
+                val root = resolveRootDir(settings)
+                DownloadLibraryLocations.setProtectedRoots(listOf(root))
+                DownloadLibraryLocations.attachStore(libraryMapPath(root))
                 if (!settings.downloadLibraryEnabled) return@collect
                 for (snapshot in snapshots) {
                     if (snapshot.status != MediaCacheState.COMPLETED) continue
@@ -236,6 +247,9 @@ class DownloadLibraryManager(
     /**
      * 下载库根目录. 设置为空时使用平台默认目录.
      */
+    private fun libraryMapPath(root: String): String =
+        root.trimEnd('/', '\\') + "/.animeko-library-map.txt"
+
     fun resolveRootDir(settings: MediaCacheSettings): String =
         settings.downloadLibraryDir?.takeIf { it.isNotBlank() } ?: defaultLibraryDir
 
@@ -310,6 +324,21 @@ class DownloadLibraryManager(
         } ?: return DownloadLibraryReport(failed = 1, rootDir = root)
 
         val extension = localFile.filePath.substringAfterLast('.', "").lowercase()
+        val expectedBytes = runCatching {
+            val total = download.cache.fileStats.first().totalSize
+            if (total.isUnspecified) -1L else total.inBytes
+        }.getOrNull() ?: -1L
+
+        // 先校验原始文件, 坏文件不搬进下载库: 既避免污染用户目录, 也保留源文件方便重试时直接覆盖.
+        if (settings.downloadLibraryVerify) {
+            val sourceProbe = linker.probeVideo(localFile.filePath, extension, expectedBytes)
+            if (!sourceProbe.ok) {
+                val issue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
+                upsertIssue(issue)
+                logger.warn { "Video integrity check failed for ${download.id}: ${issue.reason} (源文件保留在缓存目录)" }
+                return DownloadLibraryReport(broken = 1, failed = 0, rootDir = root)
+            }
+        }
         val relative = DownloadLibraryPaths.relativePath(
             metadata = metadata,
             origin = media,
@@ -403,29 +432,17 @@ class DownloadLibraryManager(
         // 记录"这一集的缓存现在在哪", 播放时直接读这个本地文件.
         DownloadLibraryLocations.put(download.id, writtenTarget.absolutePath)
 
-        // 校验: 下载完整不等于文件可用, 容器损坏的必须让用户看到并能重试.
-        val probe = if (settings.downloadLibraryVerify) {
-            linker.probeVideo(writtenTarget.absolutePath, extension)
-        } else {
-            VideoProbeResult(true, 0L)
-        }
-
-        if (!probe.ok) {
-            val issue = DownloadLibraryIssue(
-                cacheId = download.id,
-                subjectId = metadata.subjectId,
-                episodeId = metadata.episodeId,
-                subjectName = metadata.subjectNameCN ?: metadata.subjectNames.firstOrNull() ?: "未知番剧",
-                episodeSort = metadata.episodeSort.toString(),
-                episodeName = metadata.episodeName,
-                path = writtenTarget.absolutePath,
-                sourceName = media.mediaSourceId,
-                reason = probe.reason ?: "文件结构不完整",
-                sizeBytes = probe.sizeBytes,
-            )
-            upsertIssue(issue)
-            logger.warn { "Video integrity check failed for ${download.id}: ${issue.reason}" }
-            return baseReport.copy(broken = 1)
+        // 跨分区复制出来的文件再验一次, 防止搬运过程中写坏.
+        if (settings.downloadLibraryVerify && result is LibraryLinkResult.Copied) {
+            val probe = linker.probeVideo(writtenTarget.absolutePath, extension, expectedBytes)
+            if (!probe.ok) {
+                linker.deleteFile(writtenTarget.absolutePath)
+                DownloadLibraryLocations.remove(download.id)
+                val issue = buildIssue(download, media, metadata, localFile.filePath, probe)
+                upsertIssue(issue)
+                logger.warn { "Copied file is broken for ${download.id}: ${issue.reason}" }
+                return baseReport.copy(broken = 1)
+            }
         }
 
         removeIssue(download.id)
@@ -445,6 +462,25 @@ class DownloadLibraryManager(
             }
         }
     }
+
+    private fun buildIssue(
+        download: MediaDownload,
+        media: Media,
+        metadata: MediaCacheMetadata,
+        path: String,
+        probe: VideoProbeResult,
+    ): DownloadLibraryIssue = DownloadLibraryIssue(
+        cacheId = download.id,
+        subjectId = metadata.subjectId,
+        episodeId = metadata.episodeId,
+        subjectName = metadata.subjectNameCN ?: metadata.subjectNames.firstOrNull() ?: "未知番剧",
+        episodeSort = metadata.episodeSort.toString(),
+        episodeName = metadata.episodeName,
+        path = path,
+        sourceName = media.mediaSourceId,
+        reason = probe.reason ?: "文件结构不完整",
+        sizeBytes = probe.sizeBytes,
+    )
 
     fun forgetLocation(cacheId: String) {
         DownloadLibraryLocations.remove(cacheId)

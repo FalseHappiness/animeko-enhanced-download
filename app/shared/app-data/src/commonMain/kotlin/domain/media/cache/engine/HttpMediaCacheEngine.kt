@@ -216,6 +216,11 @@ class HttpMediaCacheEngine(
             val saves = SystemFileSystem.list(saveDir)
             for (save in saves) {
                 val myPath = save.inSystem.absolutePath
+                val name = myPath.substringAfterLast('/').substringAfterLast('\\')
+                // 下载库可能就设在缓存目录里, 这里绝不能把整理好的视频当成未匹配缓存删掉
+                if (DownloadLibraryLocations.isProtectedPath(myPath)) continue
+                // 只回收长得像缓存产物的条目; 用户自己建的文件夹、整理好的番剧目录一律不动
+                if (!isCacheArtifactName(name)) continue
                 if (allowedAbsolute.none {
                         myPath.startsWith(it)
                     }) {
@@ -226,6 +231,15 @@ class HttpMediaCacheEngine(
         }
 
     }
+
+    /**
+     * 判断一个文件名是否是本引擎自己产生的缓存产物.
+     *
+     * 缓存输出是 `http-v2-<64 位十六进制>.<扩展名>`, 分片目录是 `segments_<id>`,
+     * 另外还有旧版本用 mediaId 命名的 `<id>.<扩展名>`. 只有这些才允许被自动回收.
+     */
+    private fun isCacheArtifactName(name: String): Boolean =
+        CACHE_OUTPUT_NAME.matches(name) || name.startsWith("segments_") || name.startsWith("http-v2-")
 
     inner class HttpMediaCache(
         override val origin: Media,
@@ -409,6 +423,8 @@ class HttpMediaCacheEngine(
         @Deprecated("Use HttpMediaCacheEngine.MEDIA_CACHE_DIR instead")
         const val LEGACY_MEDIA_CACHE_DIR = "web-m3u-cache"
         const val MEDIA_CACHE_DIR = "web-m3u"
+
+        private val CACHE_OUTPUT_NAME = Regex("^.+-[0-9a-fA-F]{8,}\\.[A-Za-z0-9]{2,5}$")
     }
 }
 

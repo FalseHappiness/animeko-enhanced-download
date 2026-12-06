@@ -137,7 +137,11 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         }
     }
 
-    override suspend fun probeVideo(path: String, expectedExtension: String): VideoProbeResult = withContext(Dispatchers.IO_) {
+    override suspend fun probeVideo(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long,
+    ): VideoProbeResult = withContext(Dispatchers.IO_) {
         try {
             val file: Path = Paths.get(path)
             if (!Files.exists(file)) {
@@ -145,58 +149,226 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             }
             val size = Files.size(file)
             if (size < MIN_VIDEO_BYTES) {
-                return@withContext VideoProbeResult(false, size, "文件过小 (${size / 1024} KB), 疑似未下载完整")
+                return@withContext VideoProbeResult(false, size, "文件过小 (${size / 1024} KB), 下载未完成")
             }
-            val head = readHead(file, 64 * 1024)
-            val tail = readTail(file, 4L * 1024 * 1024)
+            // 与下载记录的总字节比对: ffmpeg 重封装只会略微改变体积, 明显偏小基本就是丢分片/被截断.
+            if (expectedBytes > 0 && size < (expectedBytes * 9 / 10) - 64 * 1024) {
+                val missing = (expectedBytes - size) / 1024 / 1024
+                return@withContext VideoProbeResult(
+                    false, size,
+                    "文件只有 ${size / 1024 / 1024} MB, 比应有大小少约 $missing MB, 下载被截断",
+                )
+            }
+            val head = readHead(file, 32)
             val ext = expectedExtension.lowercase()
 
-            fun startsWith(vararg magic: Byte): Boolean =
-                head.size >= magic.size && magic.indices.all { head[it] == magic[it] }
+            val containerFailure = when {
+                head.size >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+                        head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> probeMatroska(file, size)
 
-            fun contains(haystack: ByteArray, needle: String): Boolean {
-                val n = needle.toByteArray(Charsets.ISO_8859_1)
-                if (n.size > haystack.size) return false
-                outer@ for (i in 0..haystack.size - n.size) {
-                    for (j in n.indices) if (haystack[i + j] != n[j]) continue@outer
-                    return true
-                }
-                return false
+                head.size >= 12 && head.copyOfRange(4, 12).decodeToString() in MP4_BOX_HEAD_TYPES ->
+                    probeIsoBmff(file, size)
+
+                head.size >= 4 && head[0] == 0x46.toByte() && head[1] == 0x4C.toByte() &&
+                        head[2] == 0x56.toByte() -> probeFlv(file, size)
+
+                head.isNotEmpty() && head[0] == 0x47.toByte() -> probeMpegTs(file, size)
+
+                else -> probeUnknown(file, size, head, ext)
             }
 
-            when {
-                // MKV / WebM: EBML 头 1A 45 DF A3
-                startsWith(0x1A.toByte(), 0x45.toByte(), 0xDF.toByte(), 0xA3.toByte()) -> {
-                    return@withContext if (contains(head, "Segment")) {
-                        VideoProbeResult(true, size)
-                    } else {
-                        VideoProbeResult(false, size, "MKV/WebM 容器缺少 Segment 段, 文件可能被截断")
-                    }
-                }
-                // MP4 / MOV: 第 5-8 字节是 ftyp
-                head.size >= 12 && contains(head.copyOfRange(0, 12), "ftyp") -> {
-                    // 索引 moov 可能在文件头 (faststart) 也可能在尾部, 两处都找不到说明文件不完整
-                    val hasMoov = contains(head, "moov") || contains(tail, "moov")
-                    return@withContext if (hasMoov) {
-                        VideoProbeResult(true, size)
-                    } else {
-                        VideoProbeResult(false, size, "MP4 缺少 moov 索引, 通常意味着下载中断或转码失败")
-                    }
-                }
-                startsWith(0x46.toByte(), 0x4C.toByte(), 0x56.toByte()) -> return@withContext VideoProbeResult(true, size) // FLV
-                head.isNotEmpty() && head[0] == 0x47.toByte() -> return@withContext VideoProbeResult(true, size) // MPEG-TS
-                else -> {
-                    return@withContext if (size >= 8L * 1024 * 1024) {
-                        // 无法识别的容器但体积正常, 不阻断用户, 只记录
-                        VideoProbeResult(true, size, "未能识别容器格式 (扩展名 .$ext)")
-                    } else {
-                        VideoProbeResult(false, size, "无法识别的视频容器, 且体积偏小")
-                    }
-                }
+            if (containerFailure != null) {
+                return@withContext VideoProbeResult(false, size, containerFailure)
             }
+
+            // 尾部整段为 0 是"预分配后被中断"的典型特征, 播放器会卡在读不到数据的那一段.
+            if (isTailBlank(file, size)) {
+                return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
+            }
+            VideoProbeResult(true, size)
         } catch (e: Exception) {
             VideoProbeResult(false, 0L, e.message ?: e::class.simpleName)
         }
+    }
+
+    /**
+     * ISO BMFF (mp4 / mov / m4v): 逐个读顶层 box, 声明的长度必须与实际文件长度吻合.
+     *
+     * 下载被截断的文件几乎一定会在这里露馅: 最后一个 box 声明的大小远超剩余字节, 或者尾部残留无法解析的碎片.
+     */
+    private fun probeIsoBmff(file: Path, size: Long): String? =
+        java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+            var pos = 0L
+            var hasMoov = false
+            var hasMdat = false
+            var boxes = 0
+            val header = ByteArray(16)
+            while (pos + 8 <= size) {
+                raf.seek(pos)
+                val read = raf.read(header)
+                if (read < 8) return "MP4 在偏移 $pos 处被截断"
+                var boxSize = readUInt32(header, 0)
+                val type = String(header, 4, 4, Charsets.ISO_8859_1)
+                var headerSize = 8L
+                if (boxSize == 1L) {
+                    if (read < 16) return "MP4 的 `$type` box 头被截断"
+                    boxSize = readUInt64(header, 8)
+                    headerSize = 16L
+                } else if (boxSize == 0L) {
+                    boxSize = size - pos
+                }
+                if (boxSize < headerSize) return "MP4 的 `$type` box 尺寸非法 ($boxSize)"
+                if (type == "moov") hasMoov = true
+                if (type == "mdat") hasMdat = true
+                val next = pos + boxSize
+                if (next > size) {
+                    return "MP4 的 `$type` box 声明 $boxSize 字节, 但文件只剩 ${size - pos} 字节, 文件被截断"
+                }
+                boxes++
+                if (boxes > 200_000) return null
+                pos = next
+            }
+            if (size - pos > 8) return "MP4 尾部有 ${size - pos} 字节无法解析的数据, 文件不完整"
+            if (!hasMoov) return "MP4 缺少 moov 索引, 无法定位音视频数据"
+            if (!hasMdat) return "MP4 缺少 mdat 媒体数据段"
+            null
+        }
+
+    /**
+     * Matroska / WebM: 校验 EBML 头与 `Segment` 元素声明的大小.
+     */
+    private fun probeMatroska(file: Path, size: Long): String? =
+        java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+            val bufferSize = minOf(size, 64L * 1024).toInt()
+            val buffer = ByteArray(bufferSize)
+            raf.seek(0)
+            raf.readFully(buffer)
+            // Segment 元素 ID: 18 53 80 67
+            val segmentIndex = indexOf(buffer, byteArrayOf(0x18, 0x53, 0x80.toByte(), 0x67))
+                ?: return "MKV 缺少 Segment 元素, 文件头即不完整"
+            var offset = segmentIndex + 4
+            if (offset >= buffer.size) return null
+            val first = buffer[offset].toInt() and 0xFF
+            if (first == 0) return "MKV 的 Segment 长度字段非法"
+            var length = 0L
+            var lengthBytes = 0
+            for (bit in 7 downTo 0) {
+                if (first and (1 shl bit) != 0) {
+                    lengthBytes = 8 - bit
+                    length = (first and ((1 shl bit) - 1)).toLong()
+                    break
+                }
+            }
+            if (lengthBytes == 0 || offset + lengthBytes > buffer.size) return null
+            for (i in 1 until lengthBytes) {
+                length = (length shl 8) or (buffer[offset + i].toLong() and 0xFF)
+            }
+            // 全 1 表示未知长度 (直播流常见), 无法据此判断
+            if (lengthBytes < 8 && length > 0) {
+                val declaredEnd = segmentIndex.toLong() + 4 + lengthBytes + length
+                if (declaredEnd > size + 1) {
+                    return "MKV 的 Segment 声明到 $declaredEnd 字节, 但文件只有 $size 字节, 文件被截断"
+                }
+            }
+            null
+        }
+
+    /**
+     * MPEG-TS: 188 字节定长包, 逐包检查同步字节; 长度必须是包长整数倍.
+     */
+    private fun probeMpegTs(file: Path, size: Long): String? {
+        val packetSizes = longArrayOf(188L, 192L)
+        var lastReason = "TS 文件不是以 188 字节包对齐, 结尾可能不完整"
+        for (packetSize in packetSizes) {
+            if (size % packetSize != 0L) continue
+            val headerOffset = if (packetSize == 192L) 4L else 0L
+            val broken = java.io.RandomAccessFile(file.toFile(), "r").use { raf ->
+                val packetsPerSample = 16
+                val sampleBytes = (packetSize * packetsPerSample).toInt()
+                val starts = longArrayOf(
+                    0L,
+                    size / 4 / packetSize * packetSize,
+                    size / 2 / packetSize * packetSize,
+                    size * 3 / 4 / packetSize * packetSize,
+                    (size - packetSize * packetsPerSample).coerceAtLeast(0L) / packetSize * packetSize,
+                )
+                val buffer = ByteArray(sampleBytes)
+                for (start in starts) {
+                    raf.seek(start + headerOffset)
+                    val read = raf.read(buffer)
+                    var index = 0
+                    while (index + packetSize <= read) {
+                        if (buffer[index.toInt()] != 0x47.toByte()) {
+                            return@use "TS 在偏移 ${start + index} 处丢失同步字节, 数据损坏"
+                        }
+                        index += packetSize
+                    }
+                }
+                null
+            }
+            if (broken == null) return null
+            lastReason = broken
+        }
+        return lastReason
+    }
+
+    private fun probeFlv(file: Path, size: Long): String? {
+        if (size < 13) return "FLV 文件过短"
+        val head = readHead(file, 13)
+        if (head[0] != 0x46.toByte() || head[1] != 0x4C.toByte() || head[2] != 0x56.toByte()) return "FLV 头非法"
+        // FLV 头部之后是 PreviousTagSize0, 正常应能读到末尾的 PreviousTagSize
+        val tail = readTail(file, 4)
+        if (tail.size < 4) return "FLV 尾部被截断"
+        return null
+    }
+
+    private fun probeUnknown(file: Path, size: Long, head: ByteArray, ext: String): String? {
+        // 无法识别容器时, 用"是否大段为 0"和体积做最后判断, 不轻易否定用户的文件
+        val zeroRatio = zeroRatioOfHead(head)
+        if (zeroRatio > 0.98) return "文件开头就是空数据, 不是有效的视频"
+        if (size < 8L * 1024 * 1024) {
+            return "无法识别的视频容器 (扩展名 .$ext), 且体积偏小"
+        }
+        return null
+    }
+
+    private fun zeroRatioOfHead(head: ByteArray): Double {
+        if (head.isEmpty()) return 0.0
+        return head.count { it == 0.toByte() }.toDouble() / head.size
+    }
+
+    /** 尾部 512 KB 全为 0 时, 认为是预分配未写入. */
+    private fun isTailBlank(file: Path, size: Long): Boolean {
+        if (size < 4L * 1024 * 1024) return false
+        val tailLength = minOf(512L * 1024, size / 4).toInt()
+        val tail = readTail(file, tailLength.toLong())
+        if (tail.size < 64) return false
+        return tail.count { it == 0.toByte() } == tail.size
+    }
+
+    private fun readUInt32(bytes: ByteArray, offset: Int): Long =
+        ((bytes[offset].toLong() and 0xFF) shl 24) or
+                ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+                ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+                (bytes[offset + 3].toLong() and 0xFF)
+
+    private fun readUInt64(bytes: ByteArray, offset: Int): Long {
+        var value = 0L
+        for (i in 0 until 8) {
+            value = (value shl 8) or (bytes[offset + i].toLong() and 0xFF)
+        }
+        return value
+    }
+
+    private fun indexOf(haystack: ByteArray, needle: ByteArray): Int? {
+        if (needle.size > haystack.size) return null
+        outer@ for (i in 0..haystack.size - needle.size) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return null
     }
 
     private fun readHead(file: Path, length: Int): ByteArray =
@@ -225,3 +397,6 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 actual fun createLibraryFileLinker(): LibraryFileLinker = JvmLibraryFileLinker()
 
 private const val MIN_VIDEO_BYTES = 1024L * 1024L
+
+/** mp4 / mov 等 ISO BMFF 容器的常见首个 box 类型. */
+private val MP4_BOX_HEAD_TYPES = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "pdin")
