@@ -152,6 +152,16 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         }
     }
 
+    override suspend fun listFiles(directoryPath: String): List<String> = withContext(Dispatchers.IO_) {
+        runCatching {
+            val dir = Paths.get(directoryPath)
+            if (!Files.isDirectory(dir)) emptyList()
+            else Files.newDirectoryStream(dir).use { stream ->
+                stream.mapNotNull { it.fileName?.toString() }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun installFfmpegLogHandler() {
         // 下载模块自己也会装日志处理器, 装完就把这个覆盖掉了, 所以每次校验前都重新装一次,
         // 保证解码期间收到的 error 日志一定能进到 decodeErrorSink.

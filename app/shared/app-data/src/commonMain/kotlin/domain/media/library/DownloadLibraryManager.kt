@@ -522,6 +522,21 @@ class DownloadLibraryManager(
             }
         }
 
+        // 清掉同目录下遗留的无扩展名缓存残片 (形如 http-v2-<hash>): 老版本搬家中断时会留下,
+        // 它们和刚写好的正式文件是同一集的内容, 留着只是白白占空间.
+        runCatching {
+            val targetPath = writtenTarget.absolutePath
+            val dirPath = targetPath.substringBeforeLast('/')
+            val targetName = targetPath.substringAfterLast('/')
+            if (dirPath.isNotEmpty() && dirPath != targetPath) {
+                for (name in linker.listFiles(dirPath)) {
+                    if (name.startsWith("http-v2-") && !name.contains('.') && name != targetName) {
+                        linker.deleteFile("$dirPath/$name")
+                    }
+                }
+            }
+        }
+
         if (sourceIssue != null) {
             // 文件已经落到下载库, 问题记录指向库里的这个文件, 点了删除/重试也不会再指向缓存
             upsertIssue(sourceIssue.copy(path = writtenTarget.absolutePath))

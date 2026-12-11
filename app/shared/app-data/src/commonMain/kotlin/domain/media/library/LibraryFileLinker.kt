@@ -50,6 +50,11 @@ interface LibraryFileLinker {
     suspend fun deleteFile(path: String): Boolean
 
     /**
+     * 列出目录下的文件名 (不含路径). 用于清理搬家中断留下的残留文件, 平台不支持时返回空列表.
+     */
+    suspend fun listFiles(directoryPath: String): List<String> = emptyList()
+
+    /**
      * 校验一个视频文件的结构是否完整、能否正常播放.
      *
      * 做容器级的结构完整性检查, 不解码, 因此很快:
