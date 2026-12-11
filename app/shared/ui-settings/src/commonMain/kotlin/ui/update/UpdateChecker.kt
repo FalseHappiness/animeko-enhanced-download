@@ -236,6 +236,10 @@ class UpdateChecker(
     companion object {
         private val logger = logger<UpdateChecker>()
 
+        const val ENHANCED_REPO = "FalseHappiness/animeko-enhanced-download"
+        private const val ENHANCED_RELEASES_PAGE = "https://github.com/FalseHappiness/animeko-enhanced-download/releases"
+        internal const val ENHANCED_TAG_MARKER = "-enhanced."
+
         val DEFAULT_SERVER_URLS = listOf(
             "https://danmaku-global.myani.org/",
             "https://danmaku-cn.myani.org/",
