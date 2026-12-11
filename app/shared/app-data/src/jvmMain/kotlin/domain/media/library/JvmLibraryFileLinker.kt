@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.minutes
 import me.him188.ani.utils.coroutines.IO_
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -216,7 +217,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
             if (deep) {
-                decodeFailure(path)?.let { reason ->
+                decodeFailure(path, deep)?.let { reason ->
                     return@withContext VideoProbeResult(false, size, reason)
                 }
             }
@@ -227,15 +228,16 @@ class JvmLibraryFileLinker : LibraryFileLinker {
     }
 
     /**
-     * 用 ffmpeg 完整解码一遍, 只关心是否出现解码级错误.
+     * 用 ffmpeg 解码一遍, 只关心是否真的解码失败.
      *
-     * 容器结构正常的文件也可能"前面能播, 后面花屏/卡死", 原因通常是某个分片本身是坏的 (比如服务端返回的半截数据),
-     * 而 `-c copy` 重封装并不解码, 于是坏数据原样进了成品. 这里用 `-f null` 做纯解码, 不改动文件.
+     * 判定只看 **退出码**: 裁剪版 ffmpeg 的日志里有大量无害告警 (例如 mpeg4 编码器的
+     * "too many threads/slices (3), reducing to 2"), 之前按日志级别判定会把好文件全判成坏的.
+     * 真正的数据损坏在 `-err_detect explode` 下一定让 ffmpeg 以非 0 退出.
+     *
+     * 默认只解码"片尾一段": 常见的下载损坏是"前面能播, 后面卡住", 尾部 40 秒足够暴露问题,
+     * 一集通常 1~2 秒出结果; 打开"深度校验"才整片解码.
      */
-    private suspend fun decodeFailure(path: String): String? = decodeMutex.withLock {
-        // ffmpeg 对"中后段数据损坏"通常不会返回非 0 退出码, 只会把错误打到日志里,
-        // 所以必须抓住 error 级日志, 只靠 exitCode 会漏判. 用 -v error 把级别卡在 error,
-        // 这个窗口里收到的 error 级日志基本都是真问题.
+    private suspend fun decodeFailure(path: String, deep: Boolean): String? = decodeMutex.withLock {
         installFfmpegLogHandler()
         val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
         decodeErrorSink = { line ->
@@ -244,8 +246,16 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             }
         }
         // 应用内置的 ffmpeg 是裁剪版: 没有 null 输出格式 (muxer), 只有 mp4/matroska/mpegts.
-        // 所以这里解码后缩到 32x32 再编码成 mpeg4 写进临时 mpegts, 只为逼 ffmpeg 真正解一遍每一帧,
-        // 产物极小且随后删除.
+        // 所以这里解码后缩到 32x32 再编码成 mpeg4 写进临时 mpegts, 只为逼 ffmpeg 真正解一遍帧,
+        // 产物极小且随后删除. -threads 1 让编码器不再抱怨切片数量.
+        val passes: List<List<String>> = if (deep) {
+            listOf(emptyList())
+        } else {
+            listOf(
+                listOf("-sseof", "-40"),   // 片尾 40 秒
+                listOf("-ss", "3"),        // 开头 3 秒之后, 补一次前段抽样
+            )
+        }
         var temp: java.nio.file.Path? = null
         try {
             temp = try {
@@ -255,61 +265,63 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 null
             }
             val target = temp?.toString() ?: "-"
-            // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
-            val session = kotlinx.coroutines.withTimeoutOrNull(DECODE_TIMEOUT_MILLIS) {
-                ffmpegKit.execute(
-                    listOf(
-                        "-hide_banner",
-                        "-nostdin",
-                        "-v", "error",
-                        "-err_detect", "explode",
-                        "-i", path,
-                        "-map", "0:v:0",
-                        "-vf", "scale=32:32",
-                        "-c:v", "mpeg4",
-                        "-qscale:v", "31",
-                        "-an", "-sn", "-dn",
-                        "-f", "mpegts",
-                        "-y", target,
-                    ),
-                )
-            } ?: run {
-                logger.warn { "Deep decode check timed out for $path" }
-                null
-            }
-            if (session == null) return@withLock null
-            val first = errors.firstOrNull()?.take(160)
-            // 环境能力不足 (没有可用解码器/输出格式) 或文件本身没有视频轨时, 不能当作损坏
-            val unavailable = errors.any { line ->
-                line.contains("matches no streams", ignoreCase = true) ||
-                        line.contains("does not contain any stream", ignoreCase = true) ||
-                        line.contains("Requested output format", ignoreCase = true) ||
-                        line.contains("Unknown encoder", ignoreCase = true) ||
-                        line.contains("Encoder not found", ignoreCase = true)
-            }
-            if (unavailable) {
-                logger.warn { "Deep decode check unavailable for $path: ${first ?: "no video stream"}" }
-                return@withLock null
-            }
-            return@withLock when {
-                !session.isSuccess && first != null ->
-                    "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $first"
-
-                !session.isSuccess ->
-                    "整片解码失败 (ffmpeg 退出码 ${session.exitCode}), 文件中后段存在无法解码的数据"
-
-                first != null -> {
-                    val more = if (errors.size > 1) " 等 ${errors.size} 处" else ""
-                    "整片解码发现 $more 处损坏数据: $first"
+            for (pass in passes) {
+                errors.clear()
+                // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
+                val session = kotlinx.coroutines.withTimeoutOrNull(
+                    if (deep) DECODE_TIMEOUT_MILLIS else FAST_DECODE_TIMEOUT_MILLIS,
+                ) {
+                    ffmpegKit.execute(
+                        listOf(
+                            "-hide_banner",
+                            "-nostdin",
+                            "-v", "error",
+                            "-err_detect", "explode",
+                        ) + pass + listOf(
+                            "-i", path,
+                            "-map", "0:v:0",
+                            "-frames:v", if (deep) "100000000" else "1500",
+                            "-vf", "scale=32:32",
+                            "-c:v", "mpeg4",
+                            "-threads", "1",
+                            "-qscale:v", "31",
+                            "-an", "-sn", "-dn",
+                            "-f", "mpegts",
+                            "-y", target,
+                        ),
+                    )
+                } ?: run {
+                    logger.warn { "Decode check timed out for $path" }
+                    null
                 }
-
-                else -> null
+                if (session == null) return@withLock null
+                val first = errors.firstOrNull()?.take(160)
+                val unavailable = first != null && (
+                        first.contains("matches no streams", ignoreCase = true) ||
+                                first.contains("does not contain any stream", ignoreCase = true) ||
+                                first.contains("Requested output format", ignoreCase = true) ||
+                                first.contains("Unknown encoder", ignoreCase = true) ||
+                                first.contains("Encoder not found", ignoreCase = true)
+                        )
+                if (unavailable) {
+                    logger.warn { "Decode check unavailable for $path: $first" }
+                    return@withLock null
+                }
+                if (!session.isSuccess) {
+                    val reason = first ?: "文件中后段存在无法解码的数据"
+                    return@withLock if (deep) {
+                        "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
+                    } else {
+                        "片尾解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
+                    }
+                }
             }
+            return@withLock null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // 运行环境没有可用的 ffmpeg 时不要让校验把正常文件判坏
-            logger.warn(e) { "Deep decode check is unavailable for $path" }
+            logger.warn(e) { "Decode check is unavailable for $path" }
             null
         } finally {
             decodeErrorSink = null
@@ -590,6 +602,9 @@ private const val DECODE_TIMEOUT_MILLIS = 20L * 60 * 1000
  * 解码级日志里常见但无害的条目: 它们是流本身的信息缺失, 播放器能自行处理, 不算文件损坏.
  */
 private val BENIGN_DECODE_ERRORS = listOf(
+    "too many threads/slices",
+    "reducing to",
+    "threads/slices",
     "non-existing PPS",
     "no frame!",
     "non monotonically increasing dts",
@@ -599,6 +614,7 @@ private val BENIGN_DECODE_ERRORS = listOf(
 )
 
 private const val MIN_VIDEO_BYTES = 1024L * 1024L
+private val FAST_DECODE_TIMEOUT_MILLIS = 3.minutes
 
 private val logger = logger<JvmLibraryFileLinker>()
 

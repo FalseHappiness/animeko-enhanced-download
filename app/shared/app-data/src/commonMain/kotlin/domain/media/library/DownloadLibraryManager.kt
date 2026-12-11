@@ -242,10 +242,6 @@ class DownloadLibraryManager(
                             DownloadLibraryLocations.put(download.id, path)
                         }
                     }
-                    if (mapped == null && _issues.value.any { it.cacheId == download.id }) {
-                        // 这一集已经被判定为坏文件, 等用户处理, 不要在这里反复搬运
-                        continue
-                    }
                     if (mapped == null) {
                         // 已下载完成却找不到下载库里的文件: 不管之前有没有"已整理"标记, 都强制再整理一次.
                         // 用冷却时间避免每秒快照都重复搬运同一个文件.
@@ -350,8 +346,6 @@ class DownloadLibraryManager(
     private fun scheduleExport(download: MediaDownload, settings: MediaCacheSettings, manual: Boolean) {
         val key = exportKey(download, settings)
         if (!manual && key in exportedKeys) return
-        // 已经判定为坏文件的, 不再自动重搬, 等用户手动处理
-        if (_issues.value.any { it.cacheId == download.id }) return
         if (!manual && (automaticFailures[download.id] ?: 0) >= MAX_AUTOMATIC_FAILURES) return
         scope.launch {
             val allowed = exportLock.withLock {
@@ -408,16 +402,16 @@ class DownloadLibraryManager(
             if (total.isUnspecified) -1L else total.inBytes
         }.getOrNull() ?: -1L
 
-        // 先校验原始文件, 坏文件不搬进下载库: 既避免污染用户目录, 也保留源文件方便重试时直接覆盖.
+        // 先校验原始文件. 即使校验没过也照样整理进下载库 (用户要求"下载完成就必须出现在下载目录"),
+        // 只是同时留下一条问题记录, 让用户在下载页看得到并能按原来源重试.
+        var sourceIssue: DownloadLibraryIssue? = null
         if (settings.downloadLibraryVerify) {
             val sourceProbe = linker.probeVideo(
                 localFile.filePath, extension, expectedBytes, deep = settings.downloadLibraryDeepVerify,
             )
             if (!sourceProbe.ok) {
-                val issue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
-                upsertIssue(issue)
-                logger.warn { "Video integrity check failed for ${download.id}: ${issue.reason} (源文件保留在缓存目录)" }
-                return DownloadLibraryReport(broken = 1, failed = 0, rootDir = root)
+                sourceIssue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
+                logger.warn { "Video integrity check failed for ${download.id}: ${sourceIssue.reason}" }
             }
         }
         val relative = DownloadLibraryPaths.relativePath(
@@ -514,7 +508,7 @@ class DownloadLibraryManager(
         DownloadLibraryLocations.put(download.id, writtenTarget.absolutePath)
 
         // 跨分区复制出来的文件再验一次, 防止搬运过程中写坏.
-        if (settings.downloadLibraryVerify && result is LibraryLinkResult.Copied) {
+        if (settings.downloadLibraryVerify && sourceIssue == null && result is LibraryLinkResult.Copied) {
             val probe = linker.probeVideo(
                 writtenTarget.absolutePath, extension, expectedBytes, deep = settings.downloadLibraryDeepVerify,
             )
@@ -528,7 +522,12 @@ class DownloadLibraryManager(
             }
         }
 
-        removeIssue(download.id)
+        if (sourceIssue != null) {
+            // 文件已经落到下载库, 问题记录指向库里的这个文件, 点了删除/重试也不会再指向缓存
+            upsertIssue(sourceIssue.copy(path = writtenTarget.absolutePath))
+        } else {
+            removeIssue(download.id)
+        }
 
         // 校验通过. 网页资源已经在搬运时删除源文件, 这里不再动缓存记录, 以便播放继续使用下载库里的文件.
         var deletedSources = if (moveInsteadOfLink) 1 else 0

@@ -191,9 +191,9 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                     onCheckedChange = {
                         state.mediaCacheSettingsState.update(settings.copy(downloadLibraryDeepVerify = it))
                     },
-                    title = { Text("完整解码校验（较慢）") },
+                    title = { Text("整片解码校验（很慢）") },
                     description = {
-                        Text("用 ffmpeg 把整集解码一遍, 能发现前面能播、后面损坏的情况; 关掉只检查容器结构")
+                        Text("默认只解码片尾 40 秒做快速校验, 一集 1~2 秒; 打开这里会整集解码一遍")
                     },
                 )
 

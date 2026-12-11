@@ -74,9 +74,12 @@ data class MediaCacheSettings(
      */
     val downloadLibraryDeleteSource: Boolean = true,
     /**
-     * 下载完成后用 ffmpeg 完整解码一遍, 能发现"前面能播、后面损坏"的情况. 耗时约等于一次全片扫描.
+     * 下载完成后会解码片尾一段做快速校验 (能发现"前面能播、后面损坏"), 一集通常 1~2 秒.
      */
-    val downloadLibraryDeepVerify: Boolean = true,
+    /**
+     * 打开后整片解码, 更彻底但慢得多 (约等于一次全片扫描). 默认关闭, 只解码片尾一段.
+     */
+    val downloadLibraryDeepVerify: Boolean = false,
 
     /**
      * 弹幕缓存策略
