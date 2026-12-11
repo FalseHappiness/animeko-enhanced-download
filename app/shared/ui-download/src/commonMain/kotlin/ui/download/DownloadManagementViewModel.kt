@@ -27,6 +27,7 @@ import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.domain.media.download.DownloadOperation
 import kotlinx.coroutines.launch
 import me.him188.ani.app.domain.media.download.DownloadOperations
+import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
 import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.app.ui.download.components.DownloadItem
