@@ -23,12 +23,12 @@ jobs:
     - name: Get JBR
       env:
         RUNNER_TOOL_CACHE: ${{ runner.tool_cache }}
-        JBR_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz'
-        JBR_CHECKSUM_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-21.0.11-linux-x64-b1163.116.tar.gz.checksum'
+        JBR_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-25.0.5.1-linux-x64-b635.117.tar.gz'
+        JBR_CHECKSUM_URL: 'https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk_jcef-25.0.5.1-linux-x64-b635.117.tar.gz.checksum'
       shell: bash
       run: python .github/workflows/download_jbr.py
       id: jbr
-    - name: Setup JBR 21
+    - name: Setup JBR 25
       uses: gmitch215/setup-java@6d2c5e1f82f180ae79f799f0ed6e3e5efb4e664d
       with:
         java-version: '21'
