@@ -34,6 +34,11 @@ import org.openani.mediamp.ffmpeg.FFmpegKit
 class JvmLibraryFileLinker : LibraryFileLinker {
     private val ffmpegKit by lazy { FFmpegKit() }
 
+    // ffmpeg 的日志处理器是进程级的, 只能装一个; 由 decodeErrorSink 决定当前是否有人要收集错误行.
+
+    @Volatile
+    private var decodeErrorSink: ((String) -> Unit)? = null
+
     /** ffmpeg 的日志处理器是全局的, 并发解码会互相串台, 这里串行化. */
     private val decodeMutex = Mutex()
     override suspend fun linkOrCopy(
@@ -147,6 +152,20 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         }
     }
 
+    private fun installFfmpegLogHandler() {
+        // 下载模块自己也会装日志处理器, 装完就把这个覆盖掉了, 所以每次校验前都重新装一次,
+        // 保证解码期间收到的 error 日志一定能进到 decodeErrorSink.
+        runCatching {
+            FFmpegKit.setLogHandler { msg ->
+                val line = msg.line.trim()
+                if (msg.isError && line.isNotEmpty()) {
+                    logger.warn { "[FFmpeg] $line" }
+                    decodeErrorSink?.invoke(line)
+                }
+            }
+        }.onFailure { logger.warn(it) { "Cannot install ffmpeg log handler" } }
+    }
+
     override suspend fun probeVideo(
         path: String,
         expectedExtension: String,
@@ -214,28 +233,15 @@ class JvmLibraryFileLinker : LibraryFileLinker {
      * 而 `-c copy` 重封装并不解码, 于是坏数据原样进了成品. 这里用 `-f null` 做纯解码, 不改动文件.
      */
     private suspend fun decodeFailure(path: String): String? = decodeMutex.withLock {
-        // ffmpeg 对"中后段数据损坏"通常不会返回非 0 退出码, 只会把错误打到 stderr,
-        // 所以必须抓住输出里的错误行, 只靠 exitCode 会漏判. 用 -v error 把级别卡在 error,
-        // 这个窗口里收到的任何一条日志都是真问题.
-        val errors = mutableListOf<String>()
-        fun record(line: String) {
-            if (BENIGN_DECODE_ERRORS.any { line.contains(it, ignoreCase = true) }) return
-            if (errors.size < MAX_DECODE_ERRORS) errors.add(line)
-        }
-        val handlerInstalled = try {
-            FFmpegKit.setLogHandler { msg ->
-                // 日志处理器是全局的, 同时段别的 ffmpeg 会话(下载重封装)也会打到这,
-                // 只认 error 级别, 避免把别人的普通输出当成损坏证据.
-                val line = msg.line?.trim().orEmpty()
-                if (msg.level == com.arthenica.ffmpegkit.Level.ERROR && line.isNotEmpty()) {
-                    record(line)
-                    logger.warn { "[FFmpeg probe] ${msg.level}: $line" }
-                }
+        // ffmpeg 对"中后段数据损坏"通常不会返回非 0 退出码, 只会把错误打到日志里,
+        // 所以必须抓住 error 级日志, 只靠 exitCode 会漏判. 用 -v error 把级别卡在 error,
+        // 这个窗口里收到的 error 级日志基本都是真问题.
+        installFfmpegLogHandler()
+        val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
+        decodeErrorSink = { line ->
+            if (BENIGN_DECODE_ERRORS.none { line.contains(it, ignoreCase = true) }) {
+                if (errors.size < MAX_DECODE_ERRORS) errors.add(line)
             }
-            true
-        } catch (e: Throwable) {
-            logger.warn(e) { "Cannot install ffmpeg log handler for decode check" }
-            false
         }
         try {
             // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
@@ -255,22 +261,24 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 )
             } ?: run {
                 logger.warn { "Deep decode check timed out for $path" }
-                return@withLock null
+                null
             }
-            if (!session.isSuccess) {
-                val detail = errors.firstOrNull()?.take(160)
-                return@withLock if (detail != null) {
-                    "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $detail"
-                } else {
+            if (session == null) return@withLock null
+            val first = errors.firstOrNull()?.take(160)
+            return@withLock when {
+                !session.isSuccess && first != null ->
+                    "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $first"
+
+                !session.isSuccess ->
                     "整片解码失败 (ffmpeg 退出码 ${session.exitCode}), 文件中后段存在无法解码的数据"
+
+                first != null -> {
+                    val more = if (errors.size > 1) " 等 ${errors.size} 处" else ""
+                    "整片解码发现 $more 处损坏数据: $first"
                 }
+
+                else -> null
             }
-            if (errors.isNotEmpty()) {
-                val detail = errors.first().take(160)
-                val more = if (errors.size > 1) " 等 ${errors.size} 处" else ""
-                return@withLock "整片解码发现 $more 处损坏数据: $detail"
-            }
-            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -278,14 +286,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             logger.warn(e) { "Deep decode check is unavailable for $path" }
             null
         } finally {
-            if (handlerInstalled) {
-                // 恢复成只写日志的处理器, 不影响后续下载流程
-                runCatching {
-                    FFmpegKit.setLogHandler { msg ->
-                        logger.warn { "[FFmpeg] ${msg.level}: ${msg.line}" }
-                    }
-                }
-            }
+            decodeErrorSink = null
         }
     }
 
