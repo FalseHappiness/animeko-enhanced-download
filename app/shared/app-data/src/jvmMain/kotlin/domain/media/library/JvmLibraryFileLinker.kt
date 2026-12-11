@@ -11,6 +11,8 @@ package me.him188.ani.app.domain.media.library
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.him188.ani.utils.coroutines.IO_
 import java.nio.file.Files
@@ -33,7 +35,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
     private val ffmpegKit by lazy { FFmpegKit() }
 
     /** ffmpeg 的日志处理器是全局的, 并发解码会互相串台, 这里串行化. */
-    private val decodeMutex = kotlinx.coroutines.sync.Mutex()
+    private val decodeMutex = Mutex()
     override suspend fun linkOrCopy(
         sourcePath: String,
         targetPath: String,
