@@ -406,7 +406,7 @@ class DownloadLibraryManager(
         // 只是同时留下一条问题记录, 让用户在下载页看得到并能按原来源重试.
         var sourceIssue: DownloadLibraryIssue? = null
         if (settings.downloadLibraryVerify) {
-            val sourceProbe = linker.probeVideo(
+            val sourceProbe = linker.probeVideoSampled(
                 localFile.filePath, extension, expectedBytes,
                 deep = settings.downloadLibraryDeepVerify,
                 sampleCount = settings.downloadLibraryVerifySamples,
@@ -511,7 +511,7 @@ class DownloadLibraryManager(
 
         // 跨分区复制出来的文件再验一次, 防止搬运过程中写坏.
         if (settings.downloadLibraryVerify && sourceIssue == null && result is LibraryLinkResult.Copied) {
-            val probe = linker.probeVideo(
+            val probe = linker.probeVideoSampled(
                 writtenTarget.absolutePath, extension, expectedBytes,
                 deep = settings.downloadLibraryDeepVerify,
                 sampleCount = settings.downloadLibraryVerifySamples,
