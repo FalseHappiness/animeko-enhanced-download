@@ -250,5 +250,21 @@ class UpdateChecker(
     }
 }
 
+@Serializable
+private data class GitHubRelease(
+    @SerialName("tag_name") val tagName: String,
+    @SerialName("name") val name: String = "",
+    @SerialName("body") val body: String = "",
+    @SerialName("draft") val draft: Boolean = false,
+    @SerialName("published_at") val publishedAt: String = "",
+    val assets: List<GitHubAsset> = emptyList(),
+)
+
+@Serializable
+private data class GitHubAsset(
+    val name: String = "",
+    @SerialName("browser_download_url") val url: String = "",
+)
+
 internal fun Platform.updateClientPlatform(): String =
     if (isAndroidTv()) "androidtv" else name.lowercase()
