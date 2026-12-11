@@ -9,6 +9,8 @@
 
 package me.him188.ani.app.domain.media.library
 
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,6 +140,9 @@ class DownloadLibraryManager(
     private val automaticFailures: MutableMap<String, Int> = mutableMapOf()
 
     private val runningExports = mutableSetOf<String>()
+
+    /** 已下载完成但下载库里没有文件的集, 记录上次强制整理的时间, 避免频繁重试. */
+    private val forcedExports = mutableMapOf<String, kotlin.time.TimeMark>()
     private val exportLock = Mutex()
 
     private val _lastReport = MutableStateFlow(DownloadLibraryReport())
@@ -173,19 +178,15 @@ class DownloadLibraryManager(
                     val active = snapshots.filter {
                         it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED
                     }
-                    val completed = snapshots.count { it.status == MediaCacheState.COMPLETED }
-                    val percents = snapshots.map { snapshot ->
-                        if (snapshot.status == MediaCacheState.COMPLETED) {
-                            100
-                        } else {
-                            ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 99)
-                        }
+                    // 总进度只按"还没下完的集"算, 之前就下好的整集不再拉低/占位
+                    val percents = active.map { snapshot ->
+                        ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 100)
                     }
                     DownloadKeepAliveHolder.impl?.update(
                         DownloadProgressState(
                             activeCount = active.count { it.status == MediaCacheState.IN_PROGRESS },
-                            completedCount = completed,
-                            totalCount = snapshots.size,
+                            completedCount = 0,
+                            totalCount = active.size,
                             overallPercent = if (percents.isEmpty()) 0 else percents.sum() / percents.size,
                             speedBytesPerSecond = snapshots
                                 .mapNotNull { it.downloadSpeed.takeIf { size -> !size.isUnspecified } }
@@ -223,17 +224,34 @@ class DownloadLibraryManager(
                     }
                     val download = downloads.findDownload(snapshot.id) ?: continue
                     // 进程重启后恢复"缓存 -> 下载库文件"的映射, 让播放可以直接读本地文件.
-                    val mapped = DownloadLibraryLocations.pathFor(download.id)
+                    var mapped = DownloadLibraryLocations.pathFor(download.id)
                     if (mapped != null && !java.nio.file.Files.exists(java.nio.file.Paths.get(mapped))) {
                         // 记录还在但文件没了 (被手动删除, 或上一次搬到一半中断), 清掉记录重新整理
                         DownloadLibraryLocations.remove(download.id)
                         exportedKeys.removeAll { it.startsWith(download.id + "|") }
-                    } else if (mapped == null) {
-                        locateExistingLibraryFile(download, settings)?.let { path ->
+                        mapped = null
+                    }
+                    if (mapped == null) {
+                        mapped = locateExistingLibraryFile(download, settings)?.also { path ->
                             DownloadLibraryLocations.put(download.id, path)
                         }
                     }
-                    scheduleExport(download, settings, manual = false)
+                    if (mapped == null && _issues.value.any { it.cacheId == download.id }) {
+                        // 这一集已经被判定为坏文件, 等用户处理, 不要在这里反复搬运
+                        continue
+                    }
+                    if (mapped == null) {
+                        // 已下载完成却找不到下载库里的文件: 不管之前有没有"已整理"标记, 都强制再整理一次.
+                        // 用冷却时间避免每秒快照都重复搬运同一个文件.
+                        val lastForced = forcedExports[download.id]
+                        if (lastForced == null || lastForced.elapsedNow() > FORCED_EXPORT_COOLDOWN) {
+                            forcedExports[download.id] = TimeSource.Monotonic.markNow()
+                            scheduleExport(download, settings, manual = true)
+                        }
+                    } else {
+                        forcedExports.remove(download.id)
+                        scheduleExport(download, settings, manual = false)
+                    }
                 }
             }
         }
@@ -326,7 +344,9 @@ class DownloadLibraryManager(
     private fun scheduleExport(download: MediaDownload, settings: MediaCacheSettings, manual: Boolean) {
         val key = exportKey(download, settings)
         if (!manual && key in exportedKeys) return
-        if ((automaticFailures[download.id] ?: 0) >= MAX_AUTOMATIC_FAILURES) return
+        // 已经判定为坏文件的, 不再自动重搬, 等用户手动处理
+        if (_issues.value.any { it.cacheId == download.id }) return
+        if (!manual && (automaticFailures[download.id] ?: 0) >= MAX_AUTOMATIC_FAILURES) return
         scope.launch {
             val allowed = exportLock.withLock {
                 if (key in runningExports) false else {
@@ -374,7 +394,9 @@ class DownloadLibraryManager(
             null
         } ?: return DownloadLibraryReport(failed = 1, rootDir = root)
 
-        val extension = localFile.filePath.substringAfterLast('.', "").lowercase()
+        // m3u8 合并出来的缓存文件往往没有扩展名 (形如 http-v2-<hash>), 这时按 mp4 命名,
+        // 否则会出现 "SP05 xxx." 这种带尾点的文件名.
+        val extension = localFile.filePath.substringAfterLast('.', "").lowercase().ifBlank { "mp4" }
         val expectedBytes = runCatching {
             val total = download.cache.fileStats.first().totalSize
             if (total.isUnspecified) -1L else total.inBytes
@@ -690,6 +712,7 @@ class DownloadLibraryManager(
     private companion object {
         private val logger = logger<DownloadLibraryManager>()
         private const val MAX_AUTOMATIC_FAILURES = 2
+        private val FORCED_EXPORT_COOLDOWN = 20.seconds
         private const val MAX_NAME_VARIANTS = 20
         private val CANDIDATE_EXTENSIONS = listOf("mkv", "mp4", "ts", "webm", "avi", "flv")
     }

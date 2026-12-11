@@ -84,17 +84,16 @@ class DownloadKeepAliveService : Service(), KoinComponent {
         val active = snapshots.filter {
             it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED
         }
-        val completed = snapshots.count { it.status == MediaCacheState.COMPLETED }
-        val percents = snapshots.map { snapshot ->
-            if (snapshot.status == MediaCacheState.COMPLETED) 100
-            else ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 99)
+        // 总进度只按还没下完的集算, 之前已经下好的整集不参与
+        val percents = active.map { snapshot ->
+            ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 100)
         }
         val speed = snapshots.mapNotNull { it.downloadSpeed.takeIf { size -> !size.isUnspecified } }
             .sumOf { it.inBytes }
         return DownloadProgressState(
             activeCount = active.count { it.status == MediaCacheState.IN_PROGRESS },
-            completedCount = completed,
-            totalCount = snapshots.size,
+            completedCount = 0,
+            totalCount = active.size,
             overallPercent = if (percents.isEmpty()) 0 else percents.sum() / percents.size,
             speedBytesPerSecond = speed.takeIf { it > 0 },
             items = active.sortedByDescending { it.progress.getOrNull() ?: 0f }.map { snapshot ->
@@ -148,7 +147,7 @@ class DownloadKeepAliveService : Service(), KoinComponent {
         }
         val speedText = state.speedBytesPerSecond?.let { formatSpeed(it) }
         val summary = buildString {
-            append("总进度 ${state.completedCount}/${state.totalCount}")
+            append("还剩 ${state.items.size} 集")
             if (speedText != null) {
                 append(" · ")
                 append(speedText)
@@ -175,8 +174,7 @@ class DownloadKeepAliveService : Service(), KoinComponent {
             }
             builder.setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    (listOf("共 ${state.totalCount} 集, 已完成 ${state.completedCount} 集, 总进度 ${state.overallPercent}%") + lines)
-                        .joinToString("\n"),
+                    lines.joinToString("\n"),
                 ),
             )
         }
