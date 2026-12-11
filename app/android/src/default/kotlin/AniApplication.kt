@@ -156,6 +156,9 @@ class AniApplication : Application() {
         val koin = getKoin()
         // 创建下载库整理服务, 使其开始监听下载完成事件
         runCatching { koin.get<DownloadLibraryManager>() }
+        // 下载期间用前台服务顶住进程, 并把进度放进通知栏
+        me.him188.ani.app.domain.media.library.DownloadKeepAliveHolder.impl =
+            me.him188.ani.app.domain.media.library.AndroidDownloadKeepAlive(this)
         val analyticsInitializer = launchTelemetryInitialization(scope, applicationContext, koin)
 
         // torrent_cache rows carry no engine; MediaCacheSave.engine says which engine owns a media.

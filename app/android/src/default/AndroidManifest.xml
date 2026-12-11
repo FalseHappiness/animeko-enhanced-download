@@ -108,5 +108,11 @@
                 android:exported="false"
                 android:foregroundServiceType="dataSync" />
 
+        <!-- 下载期间的前台服务: 顶住进程, 并在通知栏显示下载进度 -->
+        <service
+                android:name="me.him188.ani.app.domain.media.library.DownloadKeepAliveService"
+                android:exported="false"
+                android:foregroundServiceType="dataSync" />
+
     </application>
 </manifest>

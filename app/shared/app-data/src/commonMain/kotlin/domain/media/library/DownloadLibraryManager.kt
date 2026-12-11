@@ -168,6 +168,14 @@ class DownloadLibraryManager(
         }
         scope.launch {
             downloads.snapshots().collect { snapshots ->
+                // 有下载在进行时顶住前台服务, 顺便把进度放进通知栏, 避免切到后台后下载被系统掐断
+                runCatching {
+                    DownloadKeepAliveHolder.impl?.update(
+                        activeCount = snapshots.count { it.status == MediaCacheState.IN_PROGRESS },
+                        completedCount = snapshots.count { it.status == MediaCacheState.COMPLETED },
+                        totalCount = snapshots.size,
+                    )
+                }
                 val settings = mediaCacheSettings.flow.first()
                 val root = resolveRootDir(settings)
                 DownloadLibraryLocations.setProtectedRoots(listOf(root))
