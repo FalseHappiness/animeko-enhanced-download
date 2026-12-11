@@ -199,6 +199,37 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
 
                 HorizontalDividerItem()
 
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("随机抽样校验点数", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "快速模式从片尾往前随机抽几段各解码 3 秒, 越多越容易抓到中后段的坏点",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    listOf(3, 5, 8).forEach { count ->
+                        TextButton(
+                            onClick = {
+                                state.mediaCacheSettingsState.update(
+                                    settings.copy(downloadLibraryVerifySamples = count),
+                                )
+                            },
+                        ) {
+                            Text(
+                                count.toString(),
+                                color = if (settings.downloadLibraryVerifySamples == count) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDividerItem()
+
                 SwitchItem(
                     checked = settings.downloadLibraryDeleteSource,
                     onCheckedChange = {

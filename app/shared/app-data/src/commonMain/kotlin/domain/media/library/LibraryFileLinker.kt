@@ -50,6 +50,18 @@ interface LibraryFileLinker {
     suspend fun deleteFile(path: String): Boolean
 
     /**
+     * 带抽样点数的校验: 快速模式下从"距片尾 N 秒"里随机抽 [sampleCount] 段各解码几秒,
+     * 用来抓"中后段某处坏"的情况. 平台不支持抽样时退化为普通 [probeVideo].
+     */
+    suspend fun probeVideoSampled(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long,
+        deep: Boolean,
+        sampleCount: Int,
+    ): VideoProbeResult = probeVideo(path, expectedExtension, expectedBytes, deep)
+
+    /**
      * 列出目录下的文件名 (不含路径). 用于清理搬家中断留下的残留文件, 平台不支持时返回空列表.
      */
     suspend fun listFiles(directoryPath: String): List<String> = emptyList()

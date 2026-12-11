@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 import me.him188.ani.utils.coroutines.IO_
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -181,6 +182,14 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         expectedExtension: String,
         expectedBytes: Long,
         deep: Boolean,
+    ): VideoProbeResult = probeVideoSampled(path, expectedExtension, expectedBytes, deep, DEFAULT_VERIFY_SAMPLES)
+
+    override suspend fun probeVideoSampled(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long,
+        deep: Boolean,
+        sampleCount: Int,
     ): VideoProbeResult = withContext(Dispatchers.IO_) {
         try {
             val file: Path = Paths.get(path)
@@ -226,7 +235,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
             if (deep) {
-                decodeFailure(path, deep)?.let { reason ->
+                decodeFailure(path, deep, sampleCount)?.let { reason ->
                     return@withContext VideoProbeResult(false, size, reason)
                 }
             }
@@ -246,7 +255,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
      * 默认只解码"片尾一段": 常见的下载损坏是"前面能播, 后面卡住", 尾部 40 秒足够暴露问题,
      * 一集通常 1~2 秒出结果; 打开"深度校验"才整片解码.
      */
-    private suspend fun decodeFailure(path: String, deep: Boolean): String? = decodeMutex.withLock {
+    private suspend fun decodeFailure(path: String, deep: Boolean, sampleCount: Int): String? = decodeMutex.withLock {
         installFfmpegLogHandler()
         val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
         decodeErrorSink = { line ->
@@ -257,15 +266,30 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         // 应用内置的 ffmpeg 是裁剪版: 没有 null 输出格式 (muxer), 只有 mp4/matroska/mpegts.
         // 所以这里解码后缩到 32x32 再编码成 mpeg4 写进临时 mpegts, 只为逼 ffmpeg 真正解一遍帧,
         // 产物极小且随后删除. -threads 1 让编码器不再抱怨切片数量.
-        val passes: List<List<String>> = if (deep) {
-            listOf(emptyList())
+        //
+        // 快速模式不再只看片尾: 从"距片尾 N 秒"的候选点里随机抽若干段, 每段解码 3 秒.
+        // 播放在中后段卡住/花屏时, 真正的坏点可能离片尾好几分钟, 只看片尾会漏.
+        val passes: List<DecodePass> = if (deep) {
+            listOf(DecodePass("整片", emptyList()))
         } else {
-            listOf(
-                listOf("-sseof", "-40"),   // 片尾 40 秒
-                listOf("-ss", "3"),        // 开头 3 秒之后, 补一次前段抽样
-            )
+            buildList {
+                add(DecodePass("开头", listOf("-ss", "2", "-t", "3")))
+                val picked = SAMPLE_OFFSETS_SECONDS
+                    .shuffled(Random)
+                    .take(sampleCount.coerceIn(1, SAMPLE_OFFSETS_SECONDS.size))
+                    .sorted()
+                for (seconds in picked) {
+                    add(
+                        DecodePass(
+                            label = "距片尾约 $seconds 秒",
+                            inputArgs = listOf("-sseof", "-$seconds", "-t", "3"),
+                        ),
+                    )
+                }
+            }
         }
         var temp: java.nio.file.Path? = null
+        var seekUnsupported = false
         try {
             temp = try {
                 java.nio.file.Files.createTempFile("animeko-verify-", ".ts")
@@ -276,9 +300,10 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             val target = temp?.toString() ?: "-"
             for (pass in passes) {
                 errors.clear()
+                val inputArgs = if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
                 // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
                 val session = kotlinx.coroutines.withTimeoutOrNull(
-                    if (deep) DECODE_TIMEOUT_MILLIS else FAST_DECODE_TIMEOUT_MILLIS,
+                    if (deep || seekUnsupported) DECODE_TIMEOUT_MILLIS else FAST_DECODE_TIMEOUT_MILLIS,
                 ) {
                     ffmpegKit.execute(
                         listOf(
@@ -286,10 +311,10 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                             "-nostdin",
                             "-v", "error",
                             "-err_detect", "explode",
-                        ) + pass + listOf(
+                        ) + inputArgs + listOf(
                             "-i", path,
                             "-map", "0:v:0",
-                            "-frames:v", if (deep) "100000000" else "1500",
+                            "-frames:v", if (deep || seekUnsupported) "100000000" else "900",
                             "-vf", "scale=32:32",
                             "-c:v", "mpeg4",
                             "-threads", "1",
@@ -305,24 +330,31 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 }
                 if (session == null) return@withLock null
                 val first = errors.firstOrNull()?.take(160)
-                val unavailable = first != null && (
-                        first.contains("matches no streams", ignoreCase = true) ||
-                                first.contains("does not contain any stream", ignoreCase = true) ||
-                                first.contains("Requested output format", ignoreCase = true) ||
-                                first.contains("Unknown encoder", ignoreCase = true) ||
-                                first.contains("Encoder not found", ignoreCase = true)
-                        )
+                val joined = errors.joinToString(" | ")
+                // 环境/参数不支持导致的失败不能算文件损坏
+                val unavailable = joined.contains("Requested output format", ignoreCase = true) ||
+                        joined.contains("Unknown encoder", ignoreCase = true) ||
+                        joined.contains("Encoder not found", ignoreCase = true) ||
+                        joined.contains("matches no streams", ignoreCase = true) ||
+                        joined.contains("does not contain any stream", ignoreCase = true) ||
+                        joined.contains("Option sseof not found", ignoreCase = true) ||
+                        joined.contains("Option ss not found", ignoreCase = true) ||
+                        joined.contains("Unrecognized option", ignoreCase = true)
                 if (unavailable) {
-                    logger.warn { "Decode check unavailable for $path: $first" }
+                    logger.warn { "Decode check unavailable for $path: ${first ?: "no video stream"}" }
                     return@withLock null
                 }
                 if (!session.isSuccess) {
-                    val reason = first ?: "文件中后段存在无法解码的数据"
-                    return@withLock if (deep) {
-                        "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
-                    } else {
-                        "片尾解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
+                    // -sseof 在个别裁剪版里不可用: 记下来, 退化成整片解码, 别把好文件判坏
+                    if (inputArgs.any { it.startsWith("-sseof") } &&
+                        (joined.contains("sseof", ignoreCase = true) || joined.contains("Invalid", ignoreCase = true))
+                    ) {
+                        seekUnsupported = true
+                        continue
                     }
+                    val reason = first ?: "这一段数据无法解码"
+                    val where = if (deep) "整片" else pass.label
+                    return@withLock "$where 解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
                 }
             }
             return@withLock null
@@ -603,6 +635,12 @@ actual fun createLibraryFileLinker(): LibraryFileLinker = JvmLibraryFileLinker()
 
 /** 单次解码校验里最多保留几条错误, 用于提示. */
 private const val MAX_DECODE_ERRORS = 20
+private const val DEFAULT_VERIFY_SAMPLES = 5
+
+/** 抽样点: 距片尾的秒数. 覆盖后段与中段, 坏点通常在下载的后半部分. */
+private val SAMPLE_OFFSETS_SECONDS = listOf(4, 12, 25, 45, 80, 120, 200, 300, 420, 600)
+
+private class DecodePass(val label: String, val inputArgs: List<String>)
 
 /** 单次解码校验的最长耗时. 超时当作"无法判定", 不判坏. */
 private const val DECODE_TIMEOUT_MILLIS = 20L * 60 * 1000

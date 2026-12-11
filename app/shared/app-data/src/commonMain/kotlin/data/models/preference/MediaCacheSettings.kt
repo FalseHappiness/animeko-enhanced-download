@@ -80,6 +80,10 @@ data class MediaCacheSettings(
      * 打开后整片解码, 更彻底但慢得多 (约等于一次全片扫描). 默认关闭, 只解码片尾一段.
      */
     val downloadLibraryDeepVerify: Boolean = false,
+    /**
+     * 快速校验时随机抽样的段数 (每段解码 3 秒). 默认 5 段, 覆盖中后段.
+     */
+    val downloadLibraryVerifySamples: Int = 5,
 
     /**
      * 弹幕缓存策略

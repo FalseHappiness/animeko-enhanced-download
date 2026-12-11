@@ -407,7 +407,9 @@ class DownloadLibraryManager(
         var sourceIssue: DownloadLibraryIssue? = null
         if (settings.downloadLibraryVerify) {
             val sourceProbe = linker.probeVideo(
-                localFile.filePath, extension, expectedBytes, deep = settings.downloadLibraryDeepVerify,
+                localFile.filePath, extension, expectedBytes,
+                deep = settings.downloadLibraryDeepVerify,
+                sampleCount = settings.downloadLibraryVerifySamples,
             )
             if (!sourceProbe.ok) {
                 sourceIssue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
@@ -510,7 +512,9 @@ class DownloadLibraryManager(
         // 跨分区复制出来的文件再验一次, 防止搬运过程中写坏.
         if (settings.downloadLibraryVerify && sourceIssue == null && result is LibraryLinkResult.Copied) {
             val probe = linker.probeVideo(
-                writtenTarget.absolutePath, extension, expectedBytes, deep = settings.downloadLibraryDeepVerify,
+                writtenTarget.absolutePath, extension, expectedBytes,
+                deep = settings.downloadLibraryDeepVerify,
+                sampleCount = settings.downloadLibraryVerifySamples,
             )
             if (!probe.ok) {
                 linker.deleteFile(writtenTarget.absolutePath)
