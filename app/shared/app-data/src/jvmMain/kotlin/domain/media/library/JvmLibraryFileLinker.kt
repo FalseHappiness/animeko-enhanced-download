@@ -14,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.time.Duration.Companion.minutes
 import me.him188.ani.utils.coroutines.IO_
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -614,7 +613,7 @@ private val BENIGN_DECODE_ERRORS = listOf(
 )
 
 private const val MIN_VIDEO_BYTES = 1024L * 1024L
-private val FAST_DECODE_TIMEOUT_MILLIS = 3.minutes
+private const val FAST_DECODE_TIMEOUT_MILLIS = 3L * 60 * 1000
 
 private val logger = logger<JvmLibraryFileLinker>()
 
