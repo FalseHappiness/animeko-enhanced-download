@@ -31,6 +31,9 @@ import org.openani.mediamp.ffmpeg.FFmpegKit
  */
 class JvmLibraryFileLinker : LibraryFileLinker {
     private val ffmpegKit by lazy { FFmpegKit() }
+
+    /** ffmpeg 的日志处理器是全局的, 并发解码会互相串台, 这里串行化. */
+    private val decodeMutex = kotlinx.coroutines.sync.Mutex()
     override suspend fun linkOrCopy(
         sourcePath: String,
         targetPath: String,
@@ -208,30 +211,77 @@ class JvmLibraryFileLinker : LibraryFileLinker {
      * 容器结构正常的文件也可能"前面能播, 后面花屏/卡死", 原因通常是某个分片本身是坏的 (比如服务端返回的半截数据),
      * 而 `-c copy` 重封装并不解码, 于是坏数据原样进了成品. 这里用 `-f null` 做纯解码, 不改动文件.
      */
-    private suspend fun decodeFailure(path: String): String? {
-        return try {
-            val session = ffmpegKit.execute(
-                listOf(
-                    "-v", "error",
-                    "-nostdin",
-                    "-i", path,
-                    "-map", "0:v:0?",
-                    "-map", "0:a:0?",
-                    "-f", "null",
-                    "-",
-                ),
-            )
-            if (session.isSuccess) {
-                null
-            } else {
-                "整片解码校验失败 (ffmpeg 退出码 ${session.exitCode}), 文件中后段存在无法解码的数据"
+    private suspend fun decodeFailure(path: String): String? = decodeMutex.withLock {
+        // ffmpeg 对"中后段数据损坏"通常不会返回非 0 退出码, 只会把错误打到 stderr,
+        // 所以必须抓住输出里的错误行, 只靠 exitCode 会漏判. 用 -v error 把级别卡在 error,
+        // 这个窗口里收到的任何一条日志都是真问题.
+        val errors = mutableListOf<String>()
+        fun record(line: String) {
+            if (BENIGN_DECODE_ERRORS.any { line.contains(it, ignoreCase = true) }) return
+            if (errors.size < MAX_DECODE_ERRORS) errors.add(line)
+        }
+        val handlerInstalled = try {
+            FFmpegKit.setLogHandler { msg ->
+                val line = msg.line?.trim().orEmpty()
+                if (line.isNotEmpty()) {
+                    record(line)
+                    logger.warn { "[FFmpeg probe] ${msg.level}: $line" }
+                }
             }
+            true
+        } catch (e: Throwable) {
+            logger.warn(e) { "Cannot install ffmpeg log handler for decode check" }
+            false
+        }
+        try {
+            // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
+            val session = kotlinx.coroutines.withTimeoutOrNull(DECODE_TIMEOUT_MILLIS) {
+                ffmpegKit.execute(
+                    listOf(
+                        "-hide_banner",
+                        "-nostdin",
+                        "-v", "error",
+                        "-err_detect", "explode",
+                        "-i", path,
+                        "-map", "0:v:0?",
+                        "-map", "0:a:0?",
+                        "-f", "null",
+                        "-",
+                    ),
+                )
+            } ?: run {
+                logger.warn { "Deep decode check timed out for $path" }
+                return@withLock null
+            }
+            if (!session.isSuccess) {
+                val detail = errors.firstOrNull()?.take(160)
+                return@withLock if (detail != null) {
+                    "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $detail"
+                } else {
+                    "整片解码失败 (ffmpeg 退出码 ${session.exitCode}), 文件中后段存在无法解码的数据"
+                }
+            }
+            if (errors.isNotEmpty()) {
+                val detail = errors.first().take(160)
+                val more = if (errors.size > 1) " 等 ${errors.size} 处" else ""
+                return@withLock "整片解码发现 $more 处损坏数据: $detail"
+            }
+            null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // 运行环境没有可用的 ffmpeg 时不要让校验把正常文件判坏
             logger.warn(e) { "Deep decode check is unavailable for $path" }
             null
+        } finally {
+            if (handlerInstalled) {
+                // 恢复成只写日志的处理器, 不影响后续下载流程
+                runCatching {
+                    FFmpegKit.setLogHandler { msg ->
+                        logger.warn { "[FFmpeg] ${msg.level}: ${msg.line}" }
+                    }
+                }
+            }
         }
     }
 
@@ -497,6 +547,24 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 }
 
 actual fun createLibraryFileLinker(): LibraryFileLinker = JvmLibraryFileLinker()
+
+/** 单次解码校验里最多保留几条错误, 用于提示. */
+private const val MAX_DECODE_ERRORS = 20
+
+/** 单次解码校验的最长耗时. 超时当作"无法判定", 不判坏. */
+private const val DECODE_TIMEOUT_MILLIS = 20L * 60 * 1000
+
+/**
+ * 解码级日志里常见但无害的条目: 它们是流本身的信息缺失, 播放器能自行处理, 不算文件损坏.
+ */
+private val BENIGN_DECODE_ERRORS = listOf(
+    "non-existing PPS",
+    "no frame!",
+    "non monotonically increasing dts",
+    "Last message repeated",
+    "co located POCs unavailable",
+    "Application provided invalid",
+)
 
 private const val MIN_VIDEO_BYTES = 1024L * 1024L
 

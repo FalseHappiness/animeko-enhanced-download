@@ -488,47 +488,49 @@ fun EpisodeDetails(
             }
         } else null,
         subjectRecommendations = { horizontalPadding ->
-            if (subjectRecommendations.isEmpty()) return@subjectRecommendations
-            item("subject_recommendation_header") {
-                SectionTitle {
-                    Text(stringResource(Lang.subject_episode_related_recommendations))
+            // 相关推荐位里含官方推广, 由设置的开关控制; 为空时整块不渲染
+            if (subjectRecommendations.isNotEmpty()) {
+                item("subject_recommendation_header") {
+                    SectionTitle {
+                        Text(stringResource(Lang.subject_episode_related_recommendations))
+                    }
                 }
-            }
-            for (recommendation in subjectRecommendations) {
-                item("subject_recommendation_${recommendation.uniqueId}") {
-                    SubjectRecommendationCard(
-                        {
-                            val uri = recommendation.uri
-                            val targetSubjectId = recommendation.subjectId?.toInt()
-                            Analytics.recordEvent(SubjectRecommendationClick) {
-                                targetSubjectId?.let { put("subject_id", it) }
-                                uri?.let { put("target_uri", it) }
-                            }
-                            Analytics.recordEvent(SubjectEnter) {
-                                put("source", "episode_recommendation")
-                                targetSubjectId?.let { put("subject_id", it) }
-                                uri?.let { put("target_uri", it) }
-                            }
-                            if (uri != null) {
-                                browserNavigator.openBrowser(context, uri)
-                            } else if (targetSubjectId != null) {
-                                navigator.navigateSubjectDetails(
-                                    targetSubjectId,
-                                    SubjectDetailPlaceholder(
-                                        id = targetSubjectId,
-                                        name = recommendation.name,
-                                        nameCN = recommendation.nameCn ?: "",
-                                        coverUrl = recommendation.imageUrl,
-                                    ),
-                                )
-                            }
-                        },
-                        recommendation,
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontalPadding)
-                            .padding(bottom = 12.dp),
-                    )
+                for (recommendation in subjectRecommendations) {
+                    item("subject_recommendation_${recommendation.uniqueId}") {
+                        SubjectRecommendationCard(
+                            {
+                                val uri = recommendation.uri
+                                val targetSubjectId = recommendation.subjectId?.toInt()
+                                Analytics.recordEvent(SubjectRecommendationClick) {
+                                    targetSubjectId?.let { put("subject_id", it) }
+                                    uri?.let { put("target_uri", it) }
+                                }
+                                Analytics.recordEvent(SubjectEnter) {
+                                    put("source", "episode_recommendation")
+                                    targetSubjectId?.let { put("subject_id", it) }
+                                    uri?.let { put("target_uri", it) }
+                                }
+                                if (uri != null) {
+                                    browserNavigator.openBrowser(context, uri)
+                                } else if (targetSubjectId != null) {
+                                    navigator.navigateSubjectDetails(
+                                        targetSubjectId,
+                                        SubjectDetailPlaceholder(
+                                            id = targetSubjectId,
+                                            name = recommendation.name,
+                                            nameCN = recommendation.nameCn ?: "",
+                                            coverUrl = recommendation.imageUrl,
+                                        ),
+                                    )
+                                }
+                            },
+                            recommendation,
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontalPadding)
+                                .padding(bottom = 12.dp),
+                        )
+                    }
                 }
             }
         },
