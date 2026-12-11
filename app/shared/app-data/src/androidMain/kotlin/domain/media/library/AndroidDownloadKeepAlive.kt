@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import me.him188.ani.app.domain.media.cache.MediaCacheState
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
-import me.him188.ani.utils.logging.logger
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -41,14 +40,10 @@ class AndroidDownloadKeepAlive(private val context: Context) : DownloadKeepAlive
         if (activeCount > 0) {
             // 应用在前台发起下载时允许启动前台服务; 后台恢复失败也只是没有通知, 不影响下载本身
             runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { logger.warn { "Cannot start download keep-alive service: ${it.message}" } }
+                .onFailure { android.util.Log.w("AnimekoDownload", "Cannot start keep-alive service", it) }
         } else {
             runCatching { context.stopService(intent) }
         }
-    }
-
-    private companion object {
-        val logger = logger<AndroidDownloadKeepAlive>()
     }
 }
 
