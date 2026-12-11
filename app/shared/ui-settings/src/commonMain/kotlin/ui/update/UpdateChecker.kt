@@ -150,7 +150,7 @@ class UpdateChecker(
      */
     private fun String.isAnUpdateAssetForCurrentPlatform(): Boolean {
         val platform = currentPlatform()
-        return platform == Platform.Android && endsWith(".apk", ignoreCase = true)
+        return platform is Platform.Android && endsWith(".apk", ignoreCase = true)
     }
 
     private class VersionKey(
