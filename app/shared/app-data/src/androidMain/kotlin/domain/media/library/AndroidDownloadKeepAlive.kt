@@ -41,7 +41,7 @@ class AndroidDownloadKeepAlive(private val context: Context) : DownloadKeepAlive
         if (activeCount > 0) {
             // 应用在前台发起下载时允许启动前台服务; 后台恢复失败也只是没有通知, 不影响下载本身
             runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { logger.warn(it) { "Cannot start download keep-alive service" } }
+                .onFailure { logger.warn { "Cannot start download keep-alive service: ${it.message}" } }
         } else {
             runCatching { context.stopService(intent) }
         }
