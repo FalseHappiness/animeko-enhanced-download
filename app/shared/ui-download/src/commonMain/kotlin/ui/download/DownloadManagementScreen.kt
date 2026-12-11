@@ -227,6 +227,9 @@ fun DownloadManagementScreen(
                     onViewDetail = { onNavigateCacheDetail(it.id) },
                     modifier = Modifier.fillMaxSize(),
                     singlePane = isSinglePane,
+                    // 这一条目下下载后校验不通过的集, 直接显示在这一页顶部
+                    issues = libraryIssues.filter { it.subjectId == group.subjectId.toString() },
+                    onClickIssues = { showLibraryIssues = true },
                 )
             }
         },

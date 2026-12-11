@@ -10,18 +10,40 @@
 package me.him188.ani.app.domain.media.library
 
 /**
+ * 下载通知里一集的进度, 只包含还没下载完的集.
+ */
+data class DownloadProgressItem(
+    val title: String,
+    /** 0..100, 未知进度时取 0. */
+    val percent: Int,
+    val paused: Boolean,
+)
+
+/**
+ * 一次通知刷新所需的全部信息.
+ */
+data class DownloadProgressState(
+    val activeCount: Int,
+    val completedCount: Int,
+    val totalCount: Int,
+    /** 整体进度 0..100, 按每一集的进度平均. */
+    val overallPercent: Int,
+    /** 每秒字节数, 未知时为 `null`. */
+    val speedBytesPerSecond: Long?,
+    /** 未完成的集, 按进度从高到低. */
+    val items: List<DownloadProgressItem>,
+) {
+    val isIdle: Boolean get() = activeCount == 0
+}
+
+/**
  * 下载进行时保持进程存活, 并在系统通知里显示下载进度.
  *
  * 安卓上系统会在应用退到后台后限制甚至冻结进程, 导致下载变慢或干脆停住; 用前台服务顶住,
- * 顺便把进度放进通知栏, 用户切出去也能看到还剩多少.
+ * 顺便把进度放进通知栏, 用户切出去也能看到总进度和每一集的进度.
  */
 interface DownloadKeepAlive {
-    /**
-     * @param activeCount 正在下载(含排队)的集数, 为 0 时应当收起通知并结束前台服务
-     * @param completedCount 已完成的集数
-     * @param totalCount 全部集数
-     */
-    fun update(activeCount: Int, completedCount: Int, totalCount: Int)
+    fun update(state: DownloadProgressState)
 }
 
 /**

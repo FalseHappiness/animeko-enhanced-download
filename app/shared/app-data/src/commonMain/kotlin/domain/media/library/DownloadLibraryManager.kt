@@ -170,10 +170,41 @@ class DownloadLibraryManager(
             downloads.snapshots().collect { snapshots ->
                 // 有下载在进行时顶住前台服务, 顺便把进度放进通知栏, 避免切到后台后下载被系统掐断
                 runCatching {
+                    val active = snapshots.filter {
+                        it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED
+                    }
+                    val completed = snapshots.count { it.status == MediaCacheState.COMPLETED }
+                    val percents = snapshots.map { snapshot ->
+                        if (snapshot.status == MediaCacheState.COMPLETED) {
+                            100
+                        } else {
+                            ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 99)
+                        }
+                    }
                     DownloadKeepAliveHolder.impl?.update(
-                        activeCount = snapshots.count { it.status == MediaCacheState.IN_PROGRESS },
-                        completedCount = snapshots.count { it.status == MediaCacheState.COMPLETED },
-                        totalCount = snapshots.size,
+                        DownloadProgressState(
+                            activeCount = active.count { it.status == MediaCacheState.IN_PROGRESS },
+                            completedCount = completed,
+                            totalCount = snapshots.size,
+                            overallPercent = if (percents.isEmpty()) 0 else percents.sum() / percents.size,
+                            speedBytesPerSecond = snapshots
+                                .mapNotNull { it.downloadSpeed.takeIf { size -> !size.isUnspecified } }
+                                .sumOf { it.inBytes }
+                                .takeIf { it > 0 },
+                            items = active.sortedByDescending { it.progress.getOrNull() ?: 0f }.map { snapshot ->
+                                DownloadProgressItem(
+                                    title = buildString {
+                                        append(snapshot.metadata.episodeSort)
+                                        if (snapshot.metadata.episodeName.isNotBlank()) {
+                                            append(' ')
+                                            append(snapshot.metadata.episodeName)
+                                        }
+                                    },
+                                    percent = ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 100),
+                                    paused = snapshot.status == MediaCacheState.PAUSED,
+                                )
+                            },
+                        ),
                     )
                 }
                 val settings = mediaCacheSettings.flow.first()
@@ -183,14 +214,21 @@ class DownloadLibraryManager(
                 if (!settings.downloadLibraryEnabled) return@collect
                 for (snapshot in snapshots) {
                     if (snapshot.status != MediaCacheState.COMPLETED) {
-                        // 重新下载 (删除后再次下载) 会先离开 COMPLETED, 这里清掉此前的失败计数,
-                        // 否则上一轮校验失败留下的计数会让这一轮永远不再自动整理到下载目录.
+                        // 重新下载 (删除后再次下载) 会先离开 COMPLETED. 这里必须同时清掉失败计数和
+                        // "已整理"标记, 否则上一轮的记录会让这一轮被直接跳过, 文件就只留在缓存目录里.
                         automaticFailures.remove(snapshot.id)
+                        exportedKeys.removeAll { it.startsWith(snapshot.id + "|") }
+                        DownloadLibraryLocations.remove(snapshot.id)
                         continue
                     }
                     val download = downloads.findDownload(snapshot.id) ?: continue
                     // 进程重启后恢复"缓存 -> 下载库文件"的映射, 让播放可以直接读本地文件.
-                    if (DownloadLibraryLocations.pathFor(download.id) == null) {
+                    val mapped = DownloadLibraryLocations.pathFor(download.id)
+                    if (mapped != null && !java.nio.file.Files.exists(java.nio.file.Paths.get(mapped))) {
+                        // 记录还在但文件没了 (被手动删除, 或上一次搬到一半中断), 清掉记录重新整理
+                        DownloadLibraryLocations.remove(download.id)
+                        exportedKeys.removeAll { it.startsWith(download.id + "|") }
+                    } else if (mapped == null) {
                         locateExistingLibraryFile(download, settings)?.let { path ->
                             DownloadLibraryLocations.put(download.id, path)
                         }
@@ -518,6 +556,8 @@ class DownloadLibraryManager(
             }
             DownloadLibraryLocations.remove(cacheId)
             removeIssue(cacheId)
+            automaticFailures.remove(cacheId)
+            exportedKeys.removeAll { it.startsWith(cacheId + "|") }
         }
         return deleted
     }
