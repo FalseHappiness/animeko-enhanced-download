@@ -113,7 +113,13 @@ class UpdateChecker(
             .filterNot { it.draft }
             .mapNotNull { release -> VersionKey.parse(release.tagName, 0)?.let { it to release } }
             .filter { (key, release) -> key.enhanced >= 0 && release.tagName.contains(ENHANCED_TAG_MARKER) }
-            .sortedWith(compareBy({ it.first.upstream }, { it.first.enhanced }))
+            .sortedWith { a, b ->
+                when {
+                    a.first.isNewerThan(b.first) -> 1
+                    b.first.isNewerThan(a.first) -> -1
+                    else -> 0
+                }
+            }
             .toList()
 
         val (latestKey, latest) = candidates.lastOrNull() ?: return null
