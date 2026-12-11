@@ -109,6 +109,27 @@ jobs:
           } >> local.properties
           cat local.properties
 
+      # 版本号跟随上游: 直接取 open-ani/animeko 最新 Release 的版本号写进 gradle.properties,
+      # 这样增强版的"关于"页与更新检查里的版本号始终和上游一致, 不用手改文件.
+      # versionCode 以 50406 为基数加上运行号, 保证每次发版递增, 可覆盖安装旧版增强版.
+      - name: 'Sync version with upstream'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          LATEST=$(curl -fsSL --retry 5 --retry-delay 3 \
+            -H 'Accept: application/vnd.github+json' \
+            https://api.github.com/repos/open-ani/animeko/releases/latest \
+            | sed -n 's/.*"tag_name"[^"]*"\(v\{0,1\}[0-9][^"]*\)".*/\1/p' | head -1)
+          LATEST=${LATEST#v}
+          if [ -z "${LATEST:-}" ]; then
+            echo "::warning::取上游版本号失败, 沿用 gradle.properties"
+            exit 0
+          fi
+          CODE=$(( 50406 + GITHUB_RUN_NUMBER ))
+          sed -i -E "s/^version\.name=.*/version.name=${LATEST}/" gradle.properties
+          sed -i -E "s/^android\.version\.code=.*/android.version.code=${CODE}/" gradle.properties
+          grep -E '^version\.name=|^android\.version\.code=' gradle.properties
+
       - id: 'ver'
         name: 'Resolve version name and tag'
         shell: 'bash'
