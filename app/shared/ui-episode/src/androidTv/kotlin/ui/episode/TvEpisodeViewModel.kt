@@ -295,7 +295,7 @@ class TvEpisodeViewModel(
 
     private val panelRecommendations = recommendationsFlow
         .combine(settingsRepository.uiSettings.flow) { list, ui ->
-            if (ui.showEpisodeRecommendations) list else emptyList()
+            list.filter { it.subjectId != null && it.uri.isNullOrBlank() }
         }
         .map<List<SubjectRecommendation>, List<SubjectRecommendation>?> { it }
         .onStart { emit(null) }

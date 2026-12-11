@@ -18,10 +18,14 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -33,12 +37,15 @@ import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,6 +82,7 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.him188.ani.app.domain.media.cache.engine.MediaStats
+import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
 import me.him188.ani.app.ui.adaptive.AniListDetailPaneScaffold
 import me.him188.ani.app.ui.adaptive.AniTopAppBar
 import me.him188.ani.app.ui.adaptive.AniTopAppBarDefaults
@@ -174,6 +183,10 @@ fun DownloadManagementScreen(
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val failedOperations by vm.operationFailures.collectAsStateWithLifecycle()
+    // 下载后校验 (是否完整/是否可播放) 直接展示在下载页, 不再只放在设置里的存储
+    val libraryIssues by vm.libraryIssues.collectAsStateWithLifecycle()
+    val libraryBusy by vm.libraryBusy.collectAsStateWithLifecycle()
+    var showLibraryIssues by remember { mutableStateOf(false) }
     // 删除前询问是否连下载目录里的文件一起删
     val requestDelete = rememberDeleteDownloadsHandler { ids -> vm.deleteDownloads(ids) }
     if (failedOperations > 0) {
@@ -195,6 +208,9 @@ fun DownloadManagementScreen(
         modifier = modifier,
         navigationIcon = navigationIcon,
         windowInsets = windowInsets,
+        libraryIssues = libraryIssues,
+        libraryBusy = libraryBusy,
+        onClickLibraryIssues = { showLibraryIssues = true },
         detailPaneContent = { group, selectionState ->
             // 详情栏展示的条目由 ViewModel 持有, 切换条目时上一条目的状态与选源会话随之关闭.
             LaunchedEffect(group?.subjectId) { vm.selectSubject(group?.subjectId, group?.subjectName) }
@@ -215,6 +231,15 @@ fun DownloadManagementScreen(
             }
         },
     )
+    if (showLibraryIssues) {
+        LibraryIssuesDialog(
+            issues = libraryIssues,
+            onDismiss = { showLibraryIssues = false },
+            onRetry = { selected -> vm.retryLibraryIssues(selected) },
+            onDelete = { selected -> vm.deleteLibraryIssues(selected) },
+            onIgnore = { vm.ignoreLibraryIssue(it) },
+        )
+    }
 }
 
 @Composable
@@ -230,6 +255,9 @@ fun DownloadManagementScreen(
     modifier: Modifier = Modifier,
     navigationIcon: @Composable () -> Unit = {},
     windowInsets: WindowInsets = AniWindowInsets.forPageContent(),
+    libraryIssues: List<DownloadLibraryIssue> = emptyList(),
+    libraryBusy: Boolean = false,
+    onClickLibraryIssues: () -> Unit = {},
     detailPaneContent: (@Composable PaneScope.(group: SubjectDownloadGroup?, selectionState: DownloadSelectionState) -> Unit)? = null,
 ) {
     val appBarColors = AniThemeDefaults.topAppBarColors()
@@ -401,6 +429,9 @@ fun DownloadManagementScreen(
                     listBottomPadding = listBottomPadding,
                     paneExtraPadding = paneExtraPadding,
                     highlightSelectedGroupKey = if (isSinglePane) null else currentViewingGroupKey,
+                    libraryIssues = libraryIssues,
+                    libraryBusy = libraryBusy,
+                    onClickLibraryIssues = onClickLibraryIssues,
                     onClickGroup = { group ->
                         // 单栏 (手机) 下 scaffold 会以前进导航方式全屏展示详情栏, 并支持返回.
                         currentViewingGroupKey = group.key
@@ -490,6 +521,9 @@ private fun PaneScope.DownloadGroupCardsList(
     listBottomPadding: PaddingValues,
     paneExtraPadding: Dp,
     highlightSelectedGroupKey: String?,
+    libraryIssues: List<DownloadLibraryIssue>,
+    libraryBusy: Boolean,
+    onClickLibraryIssues: () -> Unit,
     onClickGroup: (SubjectDownloadGroup) -> Unit,
     onToggleGroupSelection: (SubjectDownloadGroup) -> Unit,
     onEnterGroupSelection: (SubjectDownloadGroup) -> Unit,
@@ -524,6 +558,16 @@ private fun PaneScope.DownloadGroupCardsList(
                             .fillMaxWidth(),
                     )
                 }
+            }
+        }
+        if (libraryBusy || libraryIssues.isNotEmpty()) {
+            item("library_verify") {
+                LibraryVerifyBar(
+                    busy = libraryBusy,
+                    issueCount = libraryIssues.size,
+                    onClick = onClickLibraryIssues,
+                    modifier = Modifier.paneContentPadding().fillMaxWidth(),
+                )
             }
         }
         stickyHeader("filter_row") {
@@ -901,4 +945,146 @@ private fun PreviewDownloadManagementScreen() {
             navigationIcon = { BackNavigationIconButton({ }) },
         )
     }
+}
+
+/**
+ * 下载页顶部的校验状态条: 正在校验 / 有 N 个视频下载后不完整.
+ */
+@Composable
+private fun LibraryVerifyBar(
+    busy: Boolean,
+    issueCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val container = if (issueCount > 0) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val content = if (issueCount > 0) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        modifier = modifier.padding(vertical = 4.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = container,
+        contentColor = content,
+        onClick = onClick,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (issueCount > 0) Icons.Rounded.ErrorOutline else Icons.Rounded.Info,
+                contentDescription = null,
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (issueCount > 0) {
+                        "有 $issueCount 个视频下载后不完整, 可能无法播放"
+                    } else {
+                        "正在校验下载的视频完整性"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    if (issueCount > 0) {
+                        "点击查看详情, 可全部重试、全部删除或忽略"
+                    } else {
+                        "校验会完整解码一遍, 较慢但能发现后面损坏的文件"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (issueCount > 0) {
+                Text("处理", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+/**
+ * 下载后校验失败的剧集: 支持多选后批量重试/删除, 也可以单条忽略.
+ */
+@Composable
+private fun LibraryIssuesDialog(
+    issues: List<DownloadLibraryIssue>,
+    onDismiss: () -> Unit,
+    onRetry: suspend (List<DownloadLibraryIssue>) -> Int,
+    onDelete: suspend (List<DownloadLibraryIssue>) -> Int,
+    onIgnore: (DownloadLibraryIssue) -> Unit,
+) {
+    val tasker = rememberAsyncHandler()
+    val selected = remember { mutableStateListOf<String>() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("下载后校验未通过") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    "这些集已下载完成, 但解码校验发现数据损坏, 播放到损坏处会卡住或花屏。可以对选中的集按原来源重新下载, 或者删除后到剧集页换其他源。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(4.dp))
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    items(issues, key = { it.cacheId }) { issue ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = issue.cacheId in selected,
+                                onCheckedChange = { checked ->
+                                    if (checked) selected.add(issue.cacheId) else selected.remove(issue.cacheId)
+                                },
+                            )
+                            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                                Text(issue.displayName, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    issue.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            TextButton(onClick = {
+                                tasker.launch {
+                                    onDelete(listOf(issue))
+                                    selected.remove(issue.cacheId)
+                                }
+                            }) { Text("删除") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val targets = issues.filter { it.cacheId in selected }
+                    if (targets.isEmpty()) return@TextButton
+                    tasker.launch {
+                        onRetry(targets)
+                        selected.clear()
+                    }
+                },
+            ) { Text("按原来源重试") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    val targets = issues.filter { it.cacheId in selected }
+                    if (targets.isEmpty()) return@TextButton
+                    tasker.launch {
+                        onDelete(targets)
+                        selected.clear()
+                    }
+                }) { Text("删除所选") }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
 }

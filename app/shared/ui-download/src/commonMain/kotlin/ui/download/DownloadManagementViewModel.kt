@@ -147,5 +147,25 @@ class DownloadManagementViewModel(
 
     fun dismissOperationFailures() = operationRunner.dismissFailures()
 
+    // ---- 下载后校验 ----
+    // 校验状态直接放在下载页, 用户点开"下载"就能看到哪一集不完整, 不用再去设置里的存储找.
+
+    /** 校验不通过 (无法播放) 的剧集. */
+    val libraryIssues: StateFlow<List<DownloadLibraryIssue>> =
+        libraryManager?.issues ?: MutableStateFlow(emptyList())
+
+    /** 正在整理/校验中. */
+    val libraryBusy: StateFlow<Boolean> = libraryManager?.busy ?: MutableStateFlow(false)
+
+    suspend fun retryLibraryIssues(issues: List<DownloadLibraryIssue>): Int =
+        libraryManager?.retryIssues(issues) ?: 0
+
+    suspend fun deleteLibraryIssues(issues: List<DownloadLibraryIssue>): Int =
+        libraryManager?.deleteIssues(issues) ?: 0
+
+    fun ignoreLibraryIssue(issue: DownloadLibraryIssue) {
+        libraryManager?.removeIssue(issue.cacheId)
+    }
+
     private data class SubjectMetadata(val type: UnifiedCollectionType?, val info: OfflineSubjectDisplayInfo?)
 }

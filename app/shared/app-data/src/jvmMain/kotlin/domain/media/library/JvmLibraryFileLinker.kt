@@ -243,7 +243,18 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 if (errors.size < MAX_DECODE_ERRORS) errors.add(line)
             }
         }
+        // 应用内置的 ffmpeg 是裁剪版: 没有 null 输出格式 (muxer), 只有 mp4/matroska/mpegts.
+        // 所以这里解码后缩到 32x32 再编码成 mpeg4 写进临时 mpegts, 只为逼 ffmpeg 真正解一遍每一帧,
+        // 产物极小且随后删除.
+        var temp: java.nio.file.Path? = null
         try {
+            temp = try {
+                java.nio.file.Files.createTempFile("animeko-verify-", ".ts")
+            } catch (e: Exception) {
+                logger.warn(e) { "Cannot create temp file for decode check" }
+                null
+            }
+            val target = temp?.toString() ?: "-"
             // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
             val session = kotlinx.coroutines.withTimeoutOrNull(DECODE_TIMEOUT_MILLIS) {
                 ffmpegKit.execute(
@@ -253,10 +264,13 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                         "-v", "error",
                         "-err_detect", "explode",
                         "-i", path,
-                        "-map", "0:v:0?",
-                        "-map", "0:a:0?",
-                        "-f", "null",
-                        "-",
+                        "-map", "0:v:0",
+                        "-vf", "scale=32:32",
+                        "-c:v", "mpeg4",
+                        "-qscale:v", "31",
+                        "-an", "-sn", "-dn",
+                        "-f", "mpegts",
+                        "-y", target,
                     ),
                 )
             } ?: run {
@@ -265,6 +279,18 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             }
             if (session == null) return@withLock null
             val first = errors.firstOrNull()?.take(160)
+            // 环境能力不足 (没有可用解码器/输出格式) 或文件本身没有视频轨时, 不能当作损坏
+            val unavailable = errors.any { line ->
+                line.contains("matches no streams", ignoreCase = true) ||
+                        line.contains("does not contain any stream", ignoreCase = true) ||
+                        line.contains("Requested output format", ignoreCase = true) ||
+                        line.contains("Unknown encoder", ignoreCase = true) ||
+                        line.contains("Encoder not found", ignoreCase = true)
+            }
+            if (unavailable) {
+                logger.warn { "Deep decode check unavailable for $path: ${first ?: "no video stream"}" }
+                return@withLock null
+            }
             return@withLock when {
                 !session.isSuccess && first != null ->
                     "整片解码失败 (ffmpeg 退出码 ${session.exitCode}): $first"
@@ -287,6 +313,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             null
         } finally {
             decodeErrorSink = null
+            temp?.let { runCatching { java.nio.file.Files.deleteIfExists(it) } }
         }
     }
 

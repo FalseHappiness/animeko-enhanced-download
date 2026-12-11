@@ -174,7 +174,12 @@ class DownloadLibraryManager(
                 DownloadLibraryLocations.attachStore(libraryMapPath(root))
                 if (!settings.downloadLibraryEnabled) return@collect
                 for (snapshot in snapshots) {
-                    if (snapshot.status != MediaCacheState.COMPLETED) continue
+                    if (snapshot.status != MediaCacheState.COMPLETED) {
+                        // 重新下载 (删除后再次下载) 会先离开 COMPLETED, 这里清掉此前的失败计数,
+                        // 否则上一轮校验失败留下的计数会让这一轮永远不再自动整理到下载目录.
+                        automaticFailures.remove(snapshot.id)
+                        continue
+                    }
                     val download = downloads.findDownload(snapshot.id) ?: continue
                     // 进程重启后恢复"缓存 -> 下载库文件"的映射, 让播放可以直接读本地文件.
                     if (DownloadLibraryLocations.pathFor(download.id) == null) {
@@ -545,6 +550,7 @@ class DownloadLibraryManager(
         }
         downloads.delete(download)
         removeIssue(issue.cacheId)
+        automaticFailures.remove(issue.cacheId)
         return try {
             downloads.createDownload(
                 media = media,
@@ -585,6 +591,7 @@ class DownloadLibraryManager(
         val removed = runCatching { linker.deleteFile(issue.path) }.getOrDefault(false)
         DownloadLibraryLocations.remove(issue.cacheId)
         removeIssue(issue.cacheId)
+        automaticFailures.remove(issue.cacheId)
         return removed
     }
 

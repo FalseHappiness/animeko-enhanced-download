@@ -650,8 +650,10 @@ open class EpisodeViewModel(
                 }
                     .produceState(null),
             ),
-            recommendations = combine(recommendationsFlow, settingsRepository.uiSettings.flow) { recommendations, ui ->
-                if (ui.showEpisodeRecommendations) recommendations else emptyList()
+            // 只过滤广告位: 广告没有对应条目 (subjectId 为空) 且带跳转链接 (uri 非空),
+            // 正常的"相关推荐"条目保持原样显示.
+            recommendations = recommendationsFlow.map { recommendations ->
+                recommendations.filter { it.subjectId != null && it.uri.isNullOrBlank() }
             }.produceState(emptyList()),
             subjectDetailsStateLoader = SubjectDetailsStateLoader(subjectDetailsStateFactory, backgroundScope),
         )
