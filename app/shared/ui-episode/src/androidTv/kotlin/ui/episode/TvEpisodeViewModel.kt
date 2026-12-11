@@ -294,6 +294,9 @@ class TvEpisodeViewModel(
     }.stateIn(backgroundScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     private val panelRecommendations = recommendationsFlow
+        .combine(settingsRepository.uiSettings.flow) { list, ui ->
+            if (ui.showEpisodeRecommendations) list else emptyList()
+        }
         .map<List<SubjectRecommendation>, List<SubjectRecommendation>?> { it }
         .onStart { emit(null) }
         .catch { emit(emptyList()) }

@@ -57,11 +57,14 @@ interface LibraryFileLinker {
      * - MKV/WebM: 校验 EBML 头与 `Segment` 元素声明的长度
      * - MPEG-TS: 按 188 字节包对齐抽样校验同步字节, 并要求文件长度是包长的整数倍
      * - [expectedBytes] 大于 0 时, 还会比对实际文件大小, 明显偏小视为截断
+     * - [deep] 为 `true` 时用 ffmpeg 完整解码一遍 (不解码就无法发现"前面能播, 后面坏掉"的那种损坏),
+     *   耗时约等于一次全片扫描, 但能定位到解码阶段才暴露的错误
      */
     suspend fun probeVideo(
         path: String,
         expectedExtension: String,
         expectedBytes: Long = -1L,
+        deep: Boolean = false,
     ): VideoProbeResult
 }
 

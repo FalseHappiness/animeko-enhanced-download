@@ -9,6 +9,7 @@
 
 package me.him188.ani.app.domain.media.library
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.him188.ani.utils.coroutines.IO_
@@ -18,6 +19,9 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
+import org.openani.mediamp.ffmpeg.FFmpegKit
 
 /**
  * Android 与桌面端共用的 [LibraryFileLinker] 实现.
@@ -26,6 +30,7 @@ import java.nio.file.StandardOpenOption
  * 硬链接不复制数据, 秒级完成且不占额外空间; 跨分区或文件系统不支持硬链接 (例如 FAT32、部分 FUSE 挂载) 时自动退回复制.
  */
 class JvmLibraryFileLinker : LibraryFileLinker {
+    private val ffmpegKit by lazy { FFmpegKit() }
     override suspend fun linkOrCopy(
         sourcePath: String,
         targetPath: String,
@@ -141,6 +146,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         path: String,
         expectedExtension: String,
         expectedBytes: Long,
+        deep: Boolean,
     ): VideoProbeResult = withContext(Dispatchers.IO_) {
         try {
             val file: Path = Paths.get(path)
@@ -185,9 +191,47 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             if (isTailBlank(file, size)) {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
+            if (deep) {
+                decodeFailure(path)?.let { reason ->
+                    return@withContext VideoProbeResult(false, size, reason)
+                }
+            }
             VideoProbeResult(true, size)
         } catch (e: Exception) {
             VideoProbeResult(false, 0L, e.message ?: e::class.simpleName)
+        }
+    }
+
+    /**
+     * 用 ffmpeg 完整解码一遍, 只关心是否出现解码级错误.
+     *
+     * 容器结构正常的文件也可能"前面能播, 后面花屏/卡死", 原因通常是某个分片本身是坏的 (比如服务端返回的半截数据),
+     * 而 `-c copy` 重封装并不解码, 于是坏数据原样进了成品. 这里用 `-f null` 做纯解码, 不改动文件.
+     */
+    private suspend fun decodeFailure(path: String): String? {
+        return try {
+            val session = ffmpegKit.execute(
+                listOf(
+                    "-v", "error",
+                    "-nostdin",
+                    "-i", path,
+                    "-map", "0:v:0?",
+                    "-map", "0:a:0?",
+                    "-f", "null",
+                    "-",
+                ),
+            )
+            if (session.isSuccess) {
+                null
+            } else {
+                "整片解码校验失败 (ffmpeg 退出码 ${session.exitCode}), 文件中后段存在无法解码的数据"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 运行环境没有可用的 ffmpeg 时不要让校验把正常文件判坏
+            logger.warn(e) { "Deep decode check is unavailable for $path" }
+            null
         }
     }
 
@@ -455,6 +499,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
 actual fun createLibraryFileLinker(): LibraryFileLinker = JvmLibraryFileLinker()
 
 private const val MIN_VIDEO_BYTES = 1024L * 1024L
+
+private val logger = logger<JvmLibraryFileLinker>()
 
 /** mp4 / mov 等 ISO BMFF 容器的常见首个 box 类型. */
 private val MP4_BOX_HEAD_TYPES = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "pdin")

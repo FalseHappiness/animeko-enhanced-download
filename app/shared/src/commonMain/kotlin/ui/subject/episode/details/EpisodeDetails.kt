@@ -488,6 +488,7 @@ fun EpisodeDetails(
             }
         } else null,
         subjectRecommendations = { horizontalPadding ->
+            if (subjectRecommendations.isEmpty()) return@subjectRecommendations
             item("subject_recommendation_header") {
                 SectionTitle {
                     Text(stringResource(Lang.subject_episode_related_recommendations))

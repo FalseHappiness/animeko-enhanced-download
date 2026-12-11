@@ -256,6 +256,15 @@ fun SettingsScope.AppearanceGroup(
         title = { Text(stringResource(Lang.settings_app_initial_page)) },
         description = { Text(stringResource(Lang.settings_app_initial_page_description)) },
     )
+    SwitchItem(
+        checked = uiSettings.showEpisodeRecommendations,
+        onCheckedChange = {
+            state.update(uiSettings.copy(showEpisodeRecommendations = it))
+        },
+        title = { Text("剧集页显示相关推荐") },
+        description = { Text("该位置包含官方推广位, 增强版默认关闭") },
+    )
+
     if (LocalPlatform.current.isDesktop()) {
         DropdownItem(
             selected = { uiSettings.desktopCloseBehavior },

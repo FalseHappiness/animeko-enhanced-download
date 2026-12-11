@@ -11,11 +11,15 @@ package me.him188.ani.app.ui.update
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.appendPathSegments
 import kotlinx.coroutines.CancellationException
 import kotlinx.io.IOException
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.him188.ani.app.data.network.protocol.ReleaseClass
 import me.him188.ani.app.data.network.protocol.ReleaseUpdatesDetailedResponse
@@ -43,6 +47,10 @@ class UpdateChecker(
         releaseClass: ReleaseClass,
         currentVersion: String = currentAniBuildConfig.versionName,
     ): NewVersion? {
+        // 增强版: 官方服务器只会下发官方包, 更新信息必须来自我们自己的 Release
+        if (currentAniBuildConfig.enhancedVersion.isNotBlank()) {
+            return checkLatestEnhancedVersion(currentVersion)
+        }
         require(serverUrls.isNotEmpty()) { "serverUrls must not be empty" }
         HttpClient(getPlatformKtorEngine()) {
             expectSuccess = true
@@ -64,6 +72,116 @@ class UpdateChecker(
                     logger.error(finalException) { "Failed to get latest version" }
                 }
                 throwLast()
+            }
+        }
+    }
+
+
+    /**
+     * 从本仓库的 GitHub Releases 里找最新的增强版.
+     *
+     * tag 形如 `v4.9.0-dev-enhanced.14`, 比较时先比上游版本号 (4.9.0), 相同再比增强版序号.
+     * `-windows` 之类的附属 release 不参与比较.
+     */
+    suspend fun checkLatestEnhancedVersion(
+        currentVersion: String = currentAniBuildConfig.versionName,
+        currentEnhancedBuild: Int = currentAniBuildConfig.enhancedVersion.toIntOrNull() ?: 0,
+    ): NewVersion? {
+        val releases = try {
+            HttpClient(getPlatformKtorEngine()) {
+                expectSuccess = true
+            }.use { client ->
+                client.get("https://api.github.com/repos/$ENHANCED_REPO/releases") {
+                    parameter("per_page", 50)
+                    header("Accept", "application/vnd.github+json")
+                    header("User-Agent", "animeko-enhanced")
+                }.bodyAsText().let {
+                    json.decodeFromString(ListSerializer(GitHubRelease.serializer()), it)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.info { "Failed to check enhanced updates from GitHub: $e" } // 不打印堆栈
+            throw e
+        }
+
+        val currentKey = VersionKey.parse(currentVersion, currentEnhancedBuild)
+            ?: return null
+
+        val candidates = releases.asSequence()
+            .filterNot { it.draft }
+            .mapNotNull { release -> VersionKey.parse(release.tagName, 0)?.let { it to release } }
+            .filter { (key, release) -> key.enhanced >= 0 && release.tagName.contains(ENHANCED_TAG_MARKER) }
+            .sortedWith(compareBy({ it.first.upstream }, { it.first.enhanced }))
+            .toList()
+
+        val (latestKey, latest) = candidates.lastOrNull() ?: return null
+        if (!latestKey.isNewerThan(currentKey)) {
+            return null
+        }
+
+        val changelogs = candidates.asReversed()
+            .filter { (key, _) -> key.isNewerThan(currentKey) }
+            .take(10)
+            .map { (key, release) ->
+                Changelog(release.tagName.removePrefix("v"), release.publishedAt, release.body)
+            }
+
+        return NewVersion(
+            name = latest.tagName.removePrefix("v"),
+            changelogs = changelogs,
+            downloadUrlAlternatives = latest.assets.mapNotNull { asset ->
+                if (asset.url.isBlank() || !asset.name.isAnUpdateAssetForCurrentPlatform()) null else asset.url
+            },
+            publishedAt = latest.publishedAt,
+            releasePageUrl = "$ENHANCED_RELEASES_PAGE/tag/${latest.tagName}",
+        )
+    }
+
+    /**
+     * 桌面端发布的是 zip 包, 无法像安装器那样自动安装, 因此不提供直链, 由 UI 引导到 Release 页面.
+     */
+    private fun String.isAnUpdateAssetForCurrentPlatform(): Boolean {
+        val platform = currentPlatform()
+        return platform == Platform.Android && endsWith(".apk", ignoreCase = true)
+    }
+
+    private class VersionKey(
+        val upstream: List<Int>,
+        val enhanced: Int,
+    ) {
+        fun isNewerThan(other: VersionKey): Boolean {
+            val common = minOf(upstream.size, other.upstream.size)
+            for (i in 0 until common) {
+                if (upstream[i] != other.upstream[i]) return upstream[i] > other.upstream[i]
+            }
+            if (upstream.size != other.upstream.size) return upstream.size > other.upstream.size
+            return enhanced > other.enhanced
+        }
+
+        companion object {
+            /**
+             * @return 解析失败返回 null; 非增强版 tag (没有 `-enhanced.N`) 返回 enhanced = -1
+             */
+            fun parse(tag: String, defaultEnhanced: Int): VersionKey? {
+                val trimmed = tag.removePrefix("v")
+                if (trimmed.contains("-windows", ignoreCase = true) || trimmed.contains("-macos", ignoreCase = true)) {
+                    return null
+                }
+                val index = trimmed.lastIndexOf(ENHANCED_TAG_MARKER)
+                val upstreamPart: String
+                val enhanced: Int
+                if (index < 0) {
+                    upstreamPart = trimmed.substringBefore("-")
+                    enhanced = -1
+                } else {
+                    upstreamPart = trimmed.substring(0, index).substringBefore("-")
+                    enhanced = trimmed.substring(index + ENHANCED_TAG_MARKER.length).toIntOrNull() ?: return null
+                }
+                val numbers = upstreamPart.split(".").map { it.toIntOrNull() ?: return null }
+                if (numbers.isEmpty()) return null
+                return VersionKey(numbers, if (enhanced >= 0) enhanced else defaultEnhanced)
             }
         }
     }

@@ -48,6 +48,13 @@ data class UISettings(
     val episodeProgress: EpisodeProgressSettings = EpisodeProgressSettings.Default,
     val subjectAppearance: SubjectAppearanceSettings = SubjectAppearanceSettings.Default,
     val desktopCloseBehavior: DesktopCloseBehavior = DesktopCloseBehavior.EXIT,
+
+    /**
+     * 是否在剧集页底部显示"相关推荐".
+     *
+     * 该位置同时承载官方的推广/广告位, 增强版默认关闭.
+     */
+    val showEpisodeRecommendations: Boolean = false,
     @Suppress("PropertyName") @Transient val _placeholder: Int = 0,
 ) {
     companion object {

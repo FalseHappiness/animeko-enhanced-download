@@ -650,7 +650,9 @@ open class EpisodeViewModel(
                 }
                     .produceState(null),
             ),
-            recommendations = recommendationsFlow.produceState(emptyList()),
+            recommendations = combine(recommendationsFlow, settingsRepository.uiSettings.flow) { recommendations, ui ->
+                if (ui.showEpisodeRecommendations) recommendations else emptyList()
+            }.produceState(emptyList()),
             subjectDetailsStateLoader = SubjectDetailsStateLoader(subjectDetailsStateFactory, backgroundScope),
         )
     }

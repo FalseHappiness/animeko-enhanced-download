@@ -101,7 +101,7 @@ jobs:
           {
             echo "ani.android.abis=arm64-v8a"
             echo "kotlin.native.ignoreDisabledTargets=true"
-            echo "jvm.toolchain.version=21"
+            echo "jvm.toolchain.version=25"
             echo "signing_release_storeFileFromRoot=signing/animeko-enhanced.jks"
             echo "signing_release_storePassword=animeko-enhanced"
             echo "signing_release_keyAlias=animeko-enhanced"
@@ -125,7 +125,11 @@ jobs:
             TAG="v${VERSION}-enhanced.${GITHUB_RUN_NUMBER}"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "版本: $VERSION, 发布 tag: $TAG"
+          # 从 tag 尾部取出增强版序号, 编译进 APP, 供自动更新比较
+          ENHANCED_N=$(printf '%s' "$TAG" | sed -n 's/.*-enhanced\.\([0-9][0-9]*\)$/\1/p')
+          [ -n "${ENHANCED_N:-}" ] || ENHANCED_N=0
+          echo "enhanced=$ENHANCED_N" >> "$GITHUB_OUTPUT"
+          echo "版本: $VERSION, 发布 tag: $TAG, 增强版序号: $ENHANCED_N"
 
       - name: 'Setup Gradle'
         uses: 'gradle/actions/setup-gradle@v4'
@@ -134,6 +138,7 @@ jobs:
         run: >
           ./gradlew :app:android:assembleDefaultRelease
           --stacktrace
+          -Penhanced.version=${{ steps.ver.outputs.enhanced }}
           -Porg.gradle.daemon.idletimeout=60000
           -Dfile.encoding=UTF-8
           -Dorg.gradle.jvmargs=-Xmx6g

@@ -187,6 +187,19 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                 HorizontalDividerItem()
 
                 SwitchItem(
+                    checked = settings.downloadLibraryDeepVerify,
+                    onCheckedChange = {
+                        state.mediaCacheSettingsState.update(settings.copy(downloadLibraryDeepVerify = it))
+                    },
+                    title = { Text("完整解码校验（较慢）") },
+                    description = {
+                        Text("用 ffmpeg 把整集解码一遍, 能发现前面能播、后面损坏的情况; 关掉只检查容器结构")
+                    },
+                )
+
+                HorizontalDividerItem()
+
+                SwitchItem(
                     checked = settings.downloadLibraryDeleteSource,
                     onCheckedChange = {
                         state.mediaCacheSettingsState.update(settings.copy(downloadLibraryDeleteSource = it))

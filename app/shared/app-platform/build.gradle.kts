@@ -124,6 +124,8 @@ buildConfig {
         stringField("gitBranch", currentGitInfo.branch)
         stringField("gitCommitSha", currentGitInfo.commitSha)
         stringField("gitCommitTime", currentGitInfo.commitTime)
+        // 增强版发布序号, 由 CI 从 tag 里取出后传入; 官方构建为空
+        stringField("enhancedVersion", providers.gradleProperty("enhanced.version").orNull ?: "")
     }
 
     platform("desktop") {

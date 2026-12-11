@@ -30,6 +30,18 @@ object AniHelperDestination {
     const val ISSUE_TRACKER = "https://github.com/open-ani/animeko/issues"
     const val RELEASE_PREFIX = "https://github.com/open-ani/animeko/releases/tag/v"
 
+    const val ENHANCED_REPO = "FalseHappiness/animeko-enhanced-download"
+
+    /**
+     * 增强版的版本说明在它自己的仓库里, 官方版本仍指向官方 tag.
+     */
+    fun releaseUrl(version: String): String =
+        if (me.him188.ani.app.platform.currentAniBuildConfig.enhancedVersion.isNotBlank()) {
+            "https://github.com/$ENHANCED_REPO/releases"
+        } else {
+            RELEASE_PREFIX + version
+        }
+
     const val GITHUB_REPO = "https://github.com/him188/ani"
     const val BANGUMI = "https://bangumi.tv"
     const val DANDANPLAY = "https://www.dandanplay.com/"

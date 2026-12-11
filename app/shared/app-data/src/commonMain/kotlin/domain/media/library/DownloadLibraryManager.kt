@@ -331,7 +331,9 @@ class DownloadLibraryManager(
 
         // 先校验原始文件, 坏文件不搬进下载库: 既避免污染用户目录, 也保留源文件方便重试时直接覆盖.
         if (settings.downloadLibraryVerify) {
-            val sourceProbe = linker.probeVideo(localFile.filePath, extension, expectedBytes)
+            val sourceProbe = linker.probeVideo(
+                localFile.filePath, extension, expectedBytes, deep = settings.downloadLibraryDeepVerify,
+            )
             if (!sourceProbe.ok) {
                 val issue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
                 upsertIssue(issue)
@@ -434,7 +436,9 @@ class DownloadLibraryManager(
 
         // 跨分区复制出来的文件再验一次, 防止搬运过程中写坏.
         if (settings.downloadLibraryVerify && result is LibraryLinkResult.Copied) {
-            val probe = linker.probeVideo(writtenTarget.absolutePath, extension, expectedBytes)
+            val probe = linker.probeVideo(
+                writtenTarget.absolutePath, extension, expectedBytes, deep = settings.downloadLibraryDeepVerify,
+            )
             if (!probe.ok) {
                 linker.deleteFile(writtenTarget.absolutePath)
                 DownloadLibraryLocations.remove(download.id)

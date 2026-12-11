@@ -73,6 +73,10 @@ data class MediaCacheSettings(
      * 开启后 BT 做种会停止, 播放改由下载库中的文件提供.
      */
     val downloadLibraryDeleteSource: Boolean = true,
+    /**
+     * 下载完成后用 ffmpeg 完整解码一遍, 能发现"前面能播、后面损坏"的情况. 耗时约等于一次全片扫描.
+     */
+    val downloadLibraryDeepVerify: Boolean = true,
 
     /**
      * 弹幕缓存策略

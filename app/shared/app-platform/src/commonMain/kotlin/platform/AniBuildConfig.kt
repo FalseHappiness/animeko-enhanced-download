@@ -29,6 +29,12 @@ interface AniBuildConfig {
     val distroChannel: String
 
     /**
+     * 增强版的发布序号, 对应 tag 里的 `-enhanced.<N>`. 官方构建为空字符串.
+     */
+    val enhancedVersion: String
+        get() = ""
+
+    /**
      * 构建时所在的 git 分支名, 如 `main`. CI 里 PR 构建为 PR 的源分支, tag 构建为 tag 名.
      * 无法获取 (源码包构建, 或没有 git) 时为空.
      */

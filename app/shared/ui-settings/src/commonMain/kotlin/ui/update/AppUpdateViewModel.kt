@@ -213,6 +213,13 @@ open class AppUpdateViewModel(
                 return@launch
             }
 
+            if (ver.downloadUrlAlternatives.isEmpty()) {
+                // 增强版的桌面发布是压缩包, 不能直接安装, 转到 Release 页面手动下载
+                logger.info { "No installable asset for this platform, opening release page" }
+                uriHandler?.openUri(ver.releasePageUrl ?: "https://github.com/open-ani/animeko/releases")
+                return@launch
+            }
+
             // Linux prepares a small zsync file; other platforms prepare the package URL unchanged.
             val preparationUrls = updateInstaller.getUpdatePreparationUrls(ver.downloadUrlAlternatives)
             val dir = updateManager.saveDir
@@ -308,6 +315,10 @@ class NewVersion(
      */
     val downloadUrlAlternatives: List<String>,
     val publishedAt: String,
+    /**
+     * 发布页面. 增强版指向自己的仓库; 官方版本为 null, 由 UI 按官方 tag 拼链接.
+     */
+    val releasePageUrl: String? = null,
 ) {
     val majorChanges = changelogs.asSequence().flatMap { changelog ->
         changelog.changes.lineSequence()
