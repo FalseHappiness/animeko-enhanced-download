@@ -175,10 +175,16 @@ class DownloadLibraryManager(
             downloads.snapshots().collect { snapshots ->
                 // 有下载在进行时顶住前台服务, 顺便把进度放进通知栏, 避免切到后台后下载被系统掐断
                 runCatching {
+                    // 整部番已经全部下载完的 (比如紫罗兰永恒花园 14/14), 它的单集完全不参与总进度;
+                    // 其余番剧里只算还没下完的集.
+                    val fullyDoneSubjects = snapshots
+                        .groupBy { it.metadata.subjectId }
+                        .filterValues { group -> group.all { it.status == MediaCacheState.COMPLETED } }
+                        .keys
                     val active = snapshots.filter {
-                        it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED
+                        it.metadata.subjectId !in fullyDoneSubjects &&
+                            (it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED)
                     }
-                    // 总进度只按"还没下完的集"算, 之前就下好的整集不再拉低/占位
                     val percents = active.map { snapshot ->
                         ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 100)
                     }

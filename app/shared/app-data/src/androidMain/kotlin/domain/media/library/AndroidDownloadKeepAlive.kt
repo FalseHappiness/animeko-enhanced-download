@@ -81,10 +81,14 @@ class DownloadKeepAliveService : Service(), KoinComponent {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun buildState(snapshots: List<me.him188.ani.app.domain.media.download.DownloadSnapshot>): DownloadProgressState {
+        val fullyDoneSubjects = snapshots.groupBy { it.metadata.subjectId }
+            .filterValues { group -> group.all { it.status == MediaCacheState.COMPLETED } }
+            .keys
         val active = snapshots.filter {
-            it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED
+            it.metadata.subjectId !in fullyDoneSubjects &&
+                (it.status == MediaCacheState.IN_PROGRESS || it.status == MediaCacheState.PAUSED)
         }
-        // 总进度只按还没下完的集算, 之前已经下好的整集不参与
+        // 整部番都下完了 (如紫罗兰永恒花园 14/14) 就整部不参与, 其余番剧只算还没下完的集
         val percents = active.map { snapshot ->
             ((snapshot.progress.getOrNull() ?: 0f) * 100).toInt().coerceIn(0, 100)
         }
