@@ -224,8 +224,10 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         }
         val handlerInstalled = try {
             FFmpegKit.setLogHandler { msg ->
+                // 日志处理器是全局的, 同时段别的 ffmpeg 会话(下载重封装)也会打到这,
+                // 只认 error 级别, 避免把别人的普通输出当成损坏证据.
                 val line = msg.line?.trim().orEmpty()
-                if (line.isNotEmpty()) {
+                if (msg.level == com.arthenica.ffmpegkit.Level.ERROR && line.isNotEmpty()) {
                     record(line)
                     logger.warn { "[FFmpeg probe] ${msg.level}: $line" }
                 }
