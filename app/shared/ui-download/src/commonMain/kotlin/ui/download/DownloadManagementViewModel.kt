@@ -28,6 +28,8 @@ import me.him188.ani.app.domain.media.download.DownloadOperation
 import kotlinx.coroutines.launch
 import me.him188.ani.app.domain.media.download.DownloadOperations
 import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
+import me.him188.ani.app.domain.media.library.LibraryBulkProgress
+import me.him188.ani.app.domain.media.library.LibraryEpisodeState
 import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.app.ui.download.components.DownloadItem
@@ -157,6 +159,24 @@ class DownloadManagementViewModel(
 
     /** 正在整理/校验中. */
     val libraryBusy: StateFlow<Boolean> = libraryManager?.busy ?: MutableStateFlow(false)
+
+    /** 每集"校验 -> 转移"的阶段与进度, 下载页横幅据此显示. */
+    val libraryStates: StateFlow<Map<String, LibraryEpisodeState>> =
+        libraryManager?.episodeStates ?: MutableStateFlow(emptyMap())
+
+    /** 批量任务的总体进度, `null` 表示没在跑. */
+    val libraryBulkProgress: StateFlow<LibraryBulkProgress?> =
+        libraryManager?.bulkProgress ?: MutableStateFlow(null)
+
+    /**
+     * @param transferOnly 为 `true` 时跳过校验直接转移 (强制转移)
+     */
+    fun runLibraryTasks(ids: Set<String>, transferOnly: Boolean = false) {
+        if (ids.isEmpty() || libraryManager == null) return
+        backgroundScope.launch { runCatching { libraryManager.runTasks(ids, transferOnly) } }
+    }
+
+    fun forceTransferEpisode(id: String) = runLibraryTasks(setOf(id), transferOnly = true)
 
     suspend fun retryLibraryIssues(issues: List<DownloadLibraryIssue>): Int =
         libraryManager?.retryIssues(issues) ?: 0

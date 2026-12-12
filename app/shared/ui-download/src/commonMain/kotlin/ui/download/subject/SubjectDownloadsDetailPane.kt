@@ -22,16 +22,31 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.RectangleShape
 import kotlinx.coroutines.flow.flowOf
 import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
+import me.him188.ani.app.domain.media.library.LibraryBulkProgress
+import me.him188.ani.app.domain.media.library.LibraryEpisodeState
+import me.him188.ani.app.domain.media.library.LibraryStage
 import me.him188.ani.app.ui.download.components.DownloadItem
 import me.him188.ani.app.ui.download.components.DownloadSelectionState
 import me.him188.ani.app.ui.mediafetch.MediaSourceInfoProvider
@@ -52,6 +67,16 @@ fun SubjectDownloadsDetailPane(
     /** 本条目下校验不通过 (下载后无法播放) 的集, 显示在这一页顶部. */
     issues: List<DownloadLibraryIssue> = emptyList(),
     onClickIssues: (() -> Unit)? = null,
+    /** 每集"校验 -> 转移"的阶段. */
+    libraryStates: Map<String, LibraryEpisodeState> = emptyMap(),
+    /** 批量任务的总体进度. */
+    libraryBulkProgress: LibraryBulkProgress? = null,
+    /** 批量校验/转移 (transferOnly 为 true 时跳过校验直接转移). */
+    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)? = null,
+    /** 单集"强制转移". */
+    onForceTransfer: ((String) -> Unit)? = null,
+    /** 单集校验详情. */
+    onShowLibraryDetail: ((DownloadItem) -> Unit)? = null,
 ) {
     if (issues.isNotEmpty()) {
         Column(modifier) {
@@ -60,6 +85,9 @@ fun SubjectDownloadsDetailPane(
                 PaneBody(
                     presenter, loadingTitle, selectionState, onPlay, onViewDetail,
                     modifier = Modifier.fillMaxSize(), contentPadding = contentPadding, singlePane = singlePane,
+                    libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
+                    onRunLibraryTasks = onRunLibraryTasks, onForceTransfer = onForceTransfer,
+                    onShowLibraryDetail = onShowLibraryDetail,
                 )
             }
         }
@@ -68,6 +96,9 @@ fun SubjectDownloadsDetailPane(
     PaneBody(
         presenter, loadingTitle, selectionState, onPlay, onViewDetail,
         modifier = modifier, contentPadding = contentPadding, singlePane = singlePane,
+        libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
+        onRunLibraryTasks = onRunLibraryTasks, onForceTransfer = onForceTransfer,
+        onShowLibraryDetail = onShowLibraryDetail,
     )
 }
 
@@ -81,6 +112,11 @@ private fun PaneBody(
     modifier: Modifier,
     contentPadding: PaddingValues,
     singlePane: Boolean,
+    libraryStates: Map<String, LibraryEpisodeState>,
+    libraryBulkProgress: LibraryBulkProgress?,
+    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)?,
+    onForceTransfer: ((String) -> Unit)?,
+    onShowLibraryDetail: ((DownloadItem) -> Unit)?,
 ) {
     if (presenter == null) {
         SubjectDownloadsDetailPaneContent(
@@ -93,6 +129,11 @@ private fun PaneBody(
             modifier = modifier,
             contentPadding = contentPadding,
             singlePane = singlePane,
+            libraryStates = libraryStates,
+            libraryBulkProgress = libraryBulkProgress,
+            onRunLibraryTasks = onRunLibraryTasks,
+            onForceTransfer = onForceTransfer,
+            onShowLibraryDetail = onShowLibraryDetail,
         )
     } else {
         SubjectDownloadsHost(presenter) { state, actions, sourceInfo ->
@@ -106,6 +147,11 @@ private fun PaneBody(
                 modifier = modifier,
                 contentPadding = contentPadding,
                 singlePane = singlePane,
+                libraryStates = libraryStates,
+                libraryBulkProgress = libraryBulkProgress,
+                onRunLibraryTasks = onRunLibraryTasks,
+                onForceTransfer = onForceTransfer,
+                onShowLibraryDetail = onShowLibraryDetail,
             )
         }
     }
@@ -122,6 +168,11 @@ private fun SubjectDownloadsDetailPaneContent(
     modifier: Modifier,
     contentPadding: PaddingValues,
     singlePane: Boolean,
+    libraryStates: Map<String, LibraryEpisodeState>,
+    libraryBulkProgress: LibraryBulkProgress?,
+    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)?,
+    onForceTransfer: ((String) -> Unit)?,
+    onShowLibraryDetail: ((DownloadItem) -> Unit)?,
 ) {
     SubjectDownloadsContent(
         state = state,
@@ -133,7 +184,16 @@ private fun SubjectDownloadsDetailPaneContent(
         modifier = modifier,
         rowShape = if (singlePane) RectangleShape else MaterialTheme.shapes.medium,
         contentPadding = contentPadding,
+        libraryStates = libraryStates,
+        onLibraryDetail = onShowLibraryDetail,
+        onForceTransfer = onForceTransfer?.let { force -> { item: DownloadItem -> force(item.id) } },
         header = {
+            SubjectDownloadsLibraryTaskBar(
+                downloads = state.downloads,
+                libraryStates = libraryStates,
+                bulkProgress = libraryBulkProgress,
+                onRunLibraryTasks = onRunLibraryTasks,
+            )
             if (singlePane) {
                 SubjectDownloadsSummaryRow(
                     downloads = state.downloads,
@@ -186,4 +246,156 @@ private fun LibraryIssuesStrip(count: Int, onClick: (() -> Unit)?) {
             }
         }
     }
+}
+
+/**
+ * 条目下载页顶部的"校验 / 转移"任务条:
+ *
+ * - 校验按钮: 只要这一页还有"下完了但没校验" (或校验没过需要重来) 的集就出现
+ * - 转移按钮: 只有在这一页所有集都完成了下载与校验、并且还有集没转移时才出现
+ *   (关掉了自动转移也算"完成", 这里手动推一把)
+ */
+@Composable
+private fun SubjectDownloadsLibraryTaskBar(
+    downloads: List<DownloadItem>,
+    libraryStates: Map<String, LibraryEpisodeState>,
+    bulkProgress: LibraryBulkProgress?,
+    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)?,
+) {
+    val finished = downloads.filter { it.isFinished }
+    if (finished.isEmpty() && bulkProgress == null) return
+
+    val stages = finished.associate { it.id to (libraryStates[it.id]?.stage ?: LibraryStage.NONE) }
+    val pendingVerify = finished.filter {
+        val stage = stages[it.id]
+        stage == LibraryStage.NONE || stage == LibraryStage.VERIFY_FAILED || stage == LibraryStage.TRANSFER_FAILED
+    }
+    val pendingTransfer = finished.filter { stages[it.id] == LibraryStage.VERIFIED }
+    val allVerified = finished.isNotEmpty() && finished.all {
+        val stage = stages[it.id]
+        stage == LibraryStage.VERIFIED || stage == LibraryStage.TRANSFERRED || stage == LibraryStage.SKIPPED
+    }
+
+    var dialog by remember { mutableStateOf<LibraryTaskDialogMode?>(null) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        bulkProgress?.let { progress ->
+            LinearProgressIndicator(progress = { progress.percent }, modifier = Modifier.fillMaxWidth())
+            Text(
+                "${progress.label} ${progress.done}/${progress.total}" +
+                        if (progress.failed > 0) " · 失败 ${progress.failed}" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (pendingVerify.isNotEmpty() && onRunLibraryTasks != null) {
+                TextButton(onClick = { dialog = LibraryTaskDialogMode.Verify }) {
+                    Text("校验 ${pendingVerify.size} 集")
+                }
+            }
+            if (allVerified && pendingTransfer.isNotEmpty() && onRunLibraryTasks != null) {
+                TextButton(onClick = { dialog = LibraryTaskDialogMode.Transfer }) {
+                    Text("转移到下载库 ${pendingTransfer.size} 集")
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            val verifiedCount = finished.count { stages[it.id] == LibraryStage.VERIFIED || stages[it.id] == LibraryStage.TRANSFERRED }
+            val transferredCount = finished.count { stages[it.id] == LibraryStage.TRANSFERRED }
+            Text(
+                "已校验 $verifiedCount / 已转移 $transferredCount / 共 ${finished.size}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    dialog?.let { mode ->
+        val candidates = if (mode == LibraryTaskDialogMode.Verify) pendingVerify else pendingTransfer
+        LibraryTaskSelectionDialog(
+            mode = mode,
+            candidates = candidates,
+            libraryStates = libraryStates,
+            onDismiss = { dialog = null },
+            onConfirm = { ids ->
+                onRunLibraryTasks?.invoke(ids, mode == LibraryTaskDialogMode.Transfer)
+                dialog = null
+            },
+        )
+    }
+}
+
+private enum class LibraryTaskDialogMode { Verify, Transfer }
+
+@Composable
+private fun LibraryTaskSelectionDialog(
+    mode: LibraryTaskDialogMode,
+    candidates: List<DownloadItem>,
+    libraryStates: Map<String, LibraryEpisodeState>,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit,
+) {
+    val selected = remember(mode, candidates) { mutableStateListOf<String>().apply { addAll(candidates.map { it.id }) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (mode == LibraryTaskDialogMode.Verify) "选择要校验的集" else "选择要转移的集")
+        },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = selected.size == candidates.size,
+                        onCheckedChange = { checked ->
+                            selected.clear()
+                            if (checked) selected.addAll(candidates.map { it.id })
+                        },
+                    )
+                    Text("全选 (${candidates.size} 集)", style = MaterialTheme.typography.bodyMedium)
+                }
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(candidates, key = { it.id }) { item ->
+                        val stage = libraryStates[item.id]?.stage
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = item.id in selected,
+                                onCheckedChange = { checked ->
+                                    if (checked) selected.add(item.id) else selected.remove(item.id)
+                                },
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${item.sort} ${item.displayName}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (stage != null) {
+                                    Text(
+                                        when (stage) {
+                                            LibraryStage.NONE -> "未校验"
+                                            LibraryStage.VERIFIED -> "已校验, 待转移"
+                                            LibraryStage.TRANSFERRED -> "已转移"
+                                            LibraryStage.VERIFY_FAILED -> "校验未通过"
+                                            LibraryStage.SKIPPED -> "未校验 (已关闭校验)"
+                                            else -> stage.name
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(selected.toSet()) }, enabled = selected.isNotEmpty()) {
+                Text(if (mode == LibraryTaskDialogMode.Verify) "开始校验" else "开始转移")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

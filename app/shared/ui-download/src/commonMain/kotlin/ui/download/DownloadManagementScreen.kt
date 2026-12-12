@@ -49,6 +49,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -83,6 +84,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.him188.ani.app.domain.media.cache.engine.MediaStats
 import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
+import me.him188.ani.app.domain.media.library.LibraryBulkProgress
+import me.him188.ani.app.domain.media.library.LibraryEpisodeState
 import me.him188.ani.app.ui.adaptive.AniListDetailPaneScaffold
 import me.him188.ani.app.ui.adaptive.AniTopAppBar
 import me.him188.ani.app.ui.adaptive.AniTopAppBarDefaults
@@ -186,6 +189,8 @@ fun DownloadManagementScreen(
     // 下载后校验 (是否完整/是否可播放) 直接展示在下载页, 不再只放在设置里的存储
     val libraryIssues by vm.libraryIssues.collectAsStateWithLifecycle()
     val libraryBusy by vm.libraryBusy.collectAsStateWithLifecycle()
+    val libraryStates by vm.libraryStates.collectAsStateWithLifecycle()
+    val libraryBulkProgress by vm.libraryBulkProgress.collectAsStateWithLifecycle()
     var showLibraryIssues by remember { mutableStateOf(false) }
     // 删除前询问是否连下载目录里的文件一起删
     val requestDelete = rememberDeleteDownloadsHandler { ids -> vm.deleteDownloads(ids) }
@@ -210,6 +215,7 @@ fun DownloadManagementScreen(
         windowInsets = windowInsets,
         libraryIssues = libraryIssues,
         libraryBusy = libraryBusy,
+        libraryBulkProgress = libraryBulkProgress,
         onClickLibraryIssues = { showLibraryIssues = true },
         detailPaneContent = { group, selectionState ->
             // 详情栏展示的条目由 ViewModel 持有, 切换条目时上一条目的状态与选源会话随之关闭.
@@ -230,6 +236,11 @@ fun DownloadManagementScreen(
                     // 这一条目下下载后校验不通过的集, 直接显示在这一页顶部
                     issues = libraryIssues.filter { it.subjectId == group.subjectId.toString() },
                     onClickIssues = { showLibraryIssues = true },
+                    libraryStates = libraryStates,
+                    libraryBulkProgress = libraryBulkProgress,
+                    onRunLibraryTasks = { ids, transferOnly -> vm.runLibraryTasks(ids, transferOnly) },
+                    onForceTransfer = { id -> vm.forceTransferEpisode(id) },
+                    onShowLibraryDetail = { showLibraryIssues = true },
                 )
             }
         },
@@ -260,6 +271,8 @@ fun DownloadManagementScreen(
     windowInsets: WindowInsets = AniWindowInsets.forPageContent(),
     libraryIssues: List<DownloadLibraryIssue> = emptyList(),
     libraryBusy: Boolean = false,
+    libraryBulkProgress: LibraryBulkProgress? = null,
+    libraryStates: Map<String, LibraryEpisodeState> = emptyMap(),
     onClickLibraryIssues: () -> Unit = {},
     detailPaneContent: (@Composable PaneScope.(group: SubjectDownloadGroup?, selectionState: DownloadSelectionState) -> Unit)? = null,
 ) {
@@ -568,6 +581,7 @@ private fun PaneScope.DownloadGroupCardsList(
                 LibraryVerifyBar(
                     busy = libraryBusy,
                     issueCount = libraryIssues.size,
+                    bulkProgress = libraryBulkProgress,
                     onClick = onClickLibraryIssues,
                     modifier = Modifier.paneContentPadding().fillMaxWidth(),
                 )
@@ -959,6 +973,7 @@ private fun LibraryVerifyBar(
     issueCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    bulkProgress: LibraryBulkProgress? = null,
 ) {
     val container = if (issueCount > 0) {
         MaterialTheme.colorScheme.errorContainer
@@ -999,10 +1014,22 @@ private fun LibraryVerifyBar(
                     if (issueCount > 0) {
                         "点击查看详情, 可全部重试、全部删除或忽略"
                     } else {
-                        "校验会完整解码一遍, 较慢但能发现后面损坏的文件"
+                        "正在解码抽样校验, 完成后会自动转移进下载库"
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
+                bulkProgress?.let { progress ->
+                    LinearProgressIndicator(
+                        progress = { progress.percent },
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    )
+                    Text(
+                        "${progress.label} ${progress.done}/${progress.total}" +
+                                if (progress.failed > 0) " · 失败 ${progress.failed}" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
             if (issueCount > 0) {
                 Text("处理", style = MaterialTheme.typography.labelLarge)

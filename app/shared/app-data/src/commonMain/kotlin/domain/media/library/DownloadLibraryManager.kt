@@ -152,6 +152,35 @@ class DownloadLibraryManager(
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     /** 下载后校验不通过, 无法播放的剧集. 用户在设置页可重试或删除. */
+    private val _episodeStates = MutableStateFlow<Map<String, LibraryEpisodeState>>(emptyMap())
+
+    /** 每集"校验/转移"的当前阶段与进度, 下载页横幅据此显示. */
+    val episodeStates: StateFlow<Map<String, LibraryEpisodeState>> = _episodeStates.asStateFlow()
+
+    private val _bulkProgress = MutableStateFlow<LibraryBulkProgress?>(null)
+
+    /** 批量整理/校验/转移的总进度, `null` 表示没有在跑批量任务. */
+    val bulkProgress: StateFlow<LibraryBulkProgress?> = _bulkProgress.asStateFlow()
+
+    private fun setStage(
+        cacheId: String,
+        stage: LibraryStage,
+        progress: Float = 0f,
+        message: String? = null,
+        targetPath: String? = null,
+    ) {
+        val previous = _episodeStates.value[cacheId]
+        _episodeStates.value = _episodeStates.value + (
+                cacheId to LibraryEpisodeState(
+                    cacheId = cacheId,
+                    stage = stage,
+                    progress = progress.coerceIn(0f, 1f),
+                    message = message ?: if (stage == LibraryStage.VERIFY_FAILED) previous?.message else null,
+                    targetPath = targetPath ?: if (stage == LibraryStage.TRANSFERRED) previous?.targetPath else null,
+                )
+                )
+    }
+
     private val _issues = MutableStateFlow<List<DownloadLibraryIssue>>(emptyList())
     val issues: StateFlow<List<DownloadLibraryIssue>> = _issues.asStateFlow()
 
@@ -266,20 +295,25 @@ class DownloadLibraryManager(
         val settings = mediaCacheSettings.flow.first()
         _busy.value = true
         try {
+            val targets = downloads.downloads.value.filter { it.cache.state.first() == MediaCacheState.COMPLETED }
+            _bulkProgress.value = LibraryBulkProgress(0, targets.size, "正在整理已完成下载")
             val report = exportMutex.withLock {
                 var result = DownloadLibraryReport(rootDir = resolveRootDir(settings))
                 exportedKeys.clear()
                 automaticFailures.clear()
-                for (download in downloads.downloads.value) {
-                    val state = download.cache.state.first()
-                    if (state != MediaCacheState.COMPLETED) continue
-                    result = result + exportOne(download, settings)
+                var done = 0
+                for (download in targets) {
+                    runCatching { exportOne(download, settings) }
+                        .onSuccess { result = result + it }
+                    done++
+                    _bulkProgress.value = LibraryBulkProgress(done, targets.size, "正在整理已完成下载")
                 }
                 result
             }
             _lastReport.value = report
             return report
         } finally {
+            _bulkProgress.value = null
             _busy.value = false
         }
     }
@@ -375,7 +409,11 @@ class DownloadLibraryManager(
         }
     }
 
-    private suspend fun exportOne(download: MediaDownload, settings: MediaCacheSettings): DownloadLibraryReport {
+    private suspend fun exportOne(
+        download: MediaDownload,
+        settings: MediaCacheSettings,
+        skipVerify: Boolean = false,
+    ): DownloadLibraryReport {
         val root = resolveRootDir(settings)
         val media = download.cache.origin
         val metadata = download.cache.metadata
@@ -402,20 +440,29 @@ class DownloadLibraryManager(
             if (total.isUnspecified) -1L else total.inBytes
         }.getOrNull() ?: -1L
 
-        // 先校验原始文件. 即使校验没过也照样整理进下载库 (用户要求"下载完成就必须出现在下载目录"),
-        // 只是同时留下一条问题记录, 让用户在下载页看得到并能按原来源重试.
+        // 先校验原始文件: 校验不过就不转移 (转移一个坏文件只是浪费空间), 并且不删缓存,
+        // 这样"按原来源重试"还能复用; 用户想强行留着也可以选"强制转移".
         var sourceIssue: DownloadLibraryIssue? = null
-        if (settings.downloadLibraryVerify) {
+        if (settings.downloadLibraryVerify && !skipVerify) {
+            setStage(download.id, LibraryStage.VERIFYING, 0f)
             val sourceProbe = linker.probeVideoSampled(
                 localFile.filePath, extension, expectedBytes,
                 deep = settings.downloadLibraryDeepVerify,
                 sampleCount = settings.downloadLibraryVerifySamples,
+                onProgress = { progress -> setStage(download.id, LibraryStage.VERIFYING, progress) },
             )
             if (!sourceProbe.ok) {
                 sourceIssue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
+                setStage(download.id, LibraryStage.VERIFY_FAILED, 1f, message = sourceProbe.reason)
+                upsertIssue(sourceIssue)
                 logger.warn { "Video integrity check failed for ${download.id}: ${sourceIssue.reason}" }
+                return DownloadLibraryReport(broken = 1, failed = 0, rootDir = root)
             }
+            setStage(download.id, LibraryStage.VERIFIED, 1f)
+        } else if (!skipVerify) {
+            setStage(download.id, LibraryStage.SKIPPED, 1f)
         }
+        setStage(download.id, LibraryStage.TRANSFERRING, 0f)
         val relative = DownloadLibraryPaths.relativePath(
             metadata = metadata,
             origin = media,
@@ -493,6 +540,7 @@ class DownloadLibraryManager(
 
             is LibraryLinkResult.Failed -> {
                 logger.warn { "Failed to write ${writtenTarget.absolutePath} into download library: ${result.message}" }
+                setStage(download.id, LibraryStage.TRANSFER_FAILED, 0f, message = result.message)
                 DownloadLibraryReport(failed = 1, metadataFiles = metadataFiles, rootDir = root)
             }
 
@@ -521,6 +569,7 @@ class DownloadLibraryManager(
                 DownloadLibraryLocations.remove(download.id)
                 val issue = buildIssue(download, media, metadata, localFile.filePath, probe)
                 upsertIssue(issue)
+                setStage(download.id, LibraryStage.VERIFY_FAILED, 1f, message = probe.reason)
                 logger.warn { "Copied file is broken for ${download.id}: ${issue.reason}" }
                 return baseReport.copy(broken = 1)
             }
@@ -541,12 +590,8 @@ class DownloadLibraryManager(
             }
         }
 
-        if (sourceIssue != null) {
-            // 文件已经落到下载库, 问题记录指向库里的这个文件, 点了删除/重试也不会再指向缓存
-            upsertIssue(sourceIssue.copy(path = writtenTarget.absolutePath))
-        } else {
-            removeIssue(download.id)
-        }
+        setStage(download.id, LibraryStage.TRANSFERRED, 1f, targetPath = writtenTarget.absolutePath)
+        removeIssue(download.id)
 
         // 校验通过. 网页资源已经在搬运时删除源文件, 这里不再动缓存记录, 以便播放继续使用下载库里的文件.
         var deletedSources = if (moveInsteadOfLink) 1 else 0
@@ -626,6 +671,54 @@ class DownloadLibraryManager(
         if (cacheIds.isEmpty()) return
         val keys = cacheIds.toSet()
         _issues.value = _issues.value.filterNot { it.cacheId in keys }
+    }
+
+    /**
+     * 忽略校验, 直接把这一集搬进下载库 (用户确认"文件我看着能播"时用).
+     */
+    suspend fun forceTransfer(cacheId: String): Boolean {
+        val download = downloads.findDownload(cacheId) ?: return false
+        val settings = mediaCacheSettings.flow.first()
+        val report = exportMutex.withLock { exportOne(download, settings, skipVerify = true) }
+        _lastReport.value = _lastReport.value + report
+        if (report.failed == 0 && report.broken == 0) {
+            exportedKeys.add(exportKey(download, settings))
+        }
+        return report.failed == 0 && report.broken == 0
+    }
+
+    /**
+     * 对指定集批量执行"校验 -> 转移" ([transferOnly] 为 `true` 时跳过校验直接转移, 用于强制转移).
+     * 下载页顶部的"校验"/"转移"按钮和整理全部都走这里, 过程中通过 [bulkProgress] 报告进度.
+     */
+    suspend fun runTasks(cacheIds: Collection<String>, transferOnly: Boolean = false): Int {
+        if (cacheIds.isEmpty()) return 0
+        val settings = mediaCacheSettings.flow.first()
+        val targets = cacheIds.mapNotNull { id -> downloads.findDownload(id) }
+        _busy.value = true
+        var failed = 0
+        var done = 0
+        val label = if (transferOnly) "正在转移" else "正在校验并转移"
+        _bulkProgress.value = LibraryBulkProgress(0, targets.size, label)
+        try {
+            exportMutex.withLock {
+                for (download in targets) {
+                    val report = runCatching { exportOne(download, settings, skipVerify = transferOnly) }
+                        .getOrElse {
+                            failed++
+                            DownloadLibraryReport(failed = 1, rootDir = resolveRootDir(settings))
+                        }
+                    if (report.failed > 0 || report.broken > 0) failed++
+                    _lastReport.value = _lastReport.value + report
+                    done++
+                    _bulkProgress.value = LibraryBulkProgress(done, targets.size, label, failed = failed)
+                }
+            }
+        } finally {
+            _bulkProgress.value = null
+            _busy.value = false
+        }
+        return failed
     }
 
     /**

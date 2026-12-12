@@ -173,6 +173,7 @@ open class SettingsViewModel : AbstractSettingsViewModel(), KoinComponent {
         defaultLibraryDir = runCatching { getKoin().get<DownloadLibraryDirProvider>().defaultDir }.getOrDefault(""),
         onOrganizeAll = { downloadLibraryManager?.let { manager -> manager.organizeAll() } },
         issues = downloadLibraryManager?.issues ?: MutableStateFlow(emptyList()),
+        bulkProgress = downloadLibraryManager?.bulkProgress ?: MutableStateFlow(null),
         onRetryIssues = { list -> downloadLibraryManager?.retryIssues(list) ?: 0 },
         onDeleteIssues = { list -> downloadLibraryManager?.deleteIssues(list) ?: 0 },
         onDismissIssues = { ids -> downloadLibraryManager?.removeIssues(ids) },

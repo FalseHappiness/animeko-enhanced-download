@@ -30,6 +30,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import me.him188.ani.app.domain.media.library.LibraryEpisodeState
+import me.him188.ani.app.domain.media.library.LibraryStage
 import me.him188.ani.app.tools.getOrZero
 import me.him188.ani.app.ui.download.DownloadActionDropdown
 import me.him188.ani.app.ui.download.DeleteActionDialog
@@ -89,6 +92,12 @@ fun DownloadRow(
     onDelete: () -> Unit,
     onViewDetail: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** 这一集"校验 -> 转移"的阶段, 下载完成后显示在行内. */
+    libraryState: LibraryEpisodeState? = null,
+    /** 点"校验详情"时打开详情弹窗. */
+    onVerifyDetail: (() -> Unit)? = null,
+    /** 用户确认能播时, 忽略校验直接转移. */
+    onForceTransfer: (() -> Unit)? = null,
     showSubjectTitle: Boolean = false,
     // 设计稿: 手机上行通栏无圆角 (选中高亮铺满全宽), 宽屏详情栏内为圆角.
     shape: Shape = MaterialTheme.shapes.medium,
@@ -237,6 +246,66 @@ fun DownloadRow(
                     }
                 }
             }
+
+            if (libraryState != null && libraryState.stage != LibraryStage.NONE) {
+                LibraryStageRow(
+                    state = libraryState,
+                    onVerifyDetail = onVerifyDetail,
+                    onForceTransfer = onForceTransfer,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 下载完成后的加工状态: 校验进度 -> 转移进度, 以及校验/转移结果.
+ */
+@Composable
+private fun LibraryStageRow(
+    state: LibraryEpisodeState,
+    onVerifyDetail: (() -> Unit)?,
+    onForceTransfer: (() -> Unit)?,
+) {
+    val failed = state.stage == LibraryStage.VERIFY_FAILED || state.stage == LibraryStage.TRANSFER_FAILED
+    val label = when (state.stage) {
+        LibraryStage.VERIFYING -> "校验中 ${(state.progress * 100).toInt()}%"
+        LibraryStage.VERIFIED -> "已校验 ✓"
+        LibraryStage.VERIFY_FAILED -> "校验未通过"
+        LibraryStage.TRANSFERRING -> "转移中 ${(state.progress * 100).toInt()}%"
+        LibraryStage.TRANSFERRED -> "已转移 ✓"
+        LibraryStage.TRANSFER_FAILED -> "转移失败"
+        LibraryStage.SKIPPED -> "未校验"
+        LibraryStage.NONE -> ""
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (state.isBusy) {
+            LinearProgressIndicator(
+                progress = { state.progress },
+                modifier = Modifier.weight(1f),
+                strokeCap = StrokeCap.Round,
+            )
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = when {
+                failed -> MaterialTheme.colorScheme.error
+                state.stage == LibraryStage.TRANSFERRED || state.stage == LibraryStage.VERIFIED ->
+                    MaterialTheme.colorScheme.primary
+
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+        )
+        if (failed) {
+            onVerifyDetail?.let { TextButton(onClick = it) { Text("校验详情", style = MaterialTheme.typography.labelMedium) } }
+        }
+        if (state.stage == LibraryStage.VERIFY_FAILED) {
+            onForceTransfer?.let { TextButton(onClick = it) { Text("强制转移", style = MaterialTheme.typography.labelMedium) } }
         }
     }
 }

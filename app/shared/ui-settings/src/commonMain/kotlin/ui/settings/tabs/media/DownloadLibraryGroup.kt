@@ -11,6 +11,7 @@ package me.him188.ani.app.ui.settings.tabs.media
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +46,7 @@ import me.him188.ani.app.data.models.preference.DownloadLibraryLayoutMode
 import me.him188.ani.app.data.models.preference.DownloadLibraryNamingMode
 import me.him188.ani.app.data.models.preference.MediaCacheSettings
 import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
+import me.him188.ani.app.domain.media.library.LibraryBulkProgress
 import me.him188.ani.app.domain.media.library.DownloadLibraryReport
 import me.him188.ani.app.ui.foundation.rememberAsyncHandler
 import me.him188.ani.app.ui.foundation.widgets.LocalToaster
@@ -75,6 +80,8 @@ class DownloadLibraryGroupState(
     val onOrganizeAll: suspend () -> DownloadLibraryReport?,
     /** 下载后校验不通过、无法播放的剧集. */
     val issues: StateFlow<List<DownloadLibraryIssue>>,
+    /** 批量整理 (例如"立即整理全部") 的进度, `null` 表示没在跑. */
+    val bulkProgress: StateFlow<LibraryBulkProgress?>,
     /** 批量按原来源重新下载, 返回成功数量. */
     val onRetryIssues: suspend (List<DownloadLibraryIssue>) -> Int,
     /** 批量删除缓存与损坏文件, 返回成功数量. */
@@ -199,31 +206,35 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
 
                 HorizontalDividerItem()
 
+                var samplesExpanded by remember { mutableStateOf(false) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("随机抽样校验点数", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "快速模式从片尾往前随机抽几段各解码 3 秒, 越多越容易抓到中后段的坏点",
+                            "沿整片时间轴均匀随机抽样, 每段解码 3 秒; 抽得越多越容易抓到中后段的坏点",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    listOf(3, 5, 8).forEach { count ->
-                        TextButton(
-                            onClick = {
-                                state.mediaCacheSettingsState.update(
-                                    settings.copy(downloadLibraryVerifySamples = count),
-                                )
-                            },
+                    Box {
+                        TextButton(onClick = { samplesExpanded = true }) {
+                            Text("${settings.downloadLibraryVerifySamples} 段 ▾")
+                        }
+                        DropdownMenu(
+                            expanded = samplesExpanded,
+                            onDismissRequest = { samplesExpanded = false },
                         ) {
-                            Text(
-                                count.toString(),
-                                color = if (settings.downloadLibraryVerifySamples == count) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
+                            listOf(3, 5, 8, 10, 15, 20).forEach { count ->
+                                DropdownMenuItem(
+                                    text = { Text("$count 段") },
+                                    onClick = {
+                                        state.mediaCacheSettingsState.update(
+                                            settings.copy(downloadLibraryVerifySamples = count),
+                                        )
+                                        samplesExpanded = false
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -246,6 +257,23 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                 DownloadLibraryIssuesItem(state)
 
                 HorizontalDividerItem()
+
+                val bulk by state.bulkProgress.collectAsState()
+                bulk?.let { progress ->
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { progress.percent },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "${progress.label} ${progress.done}/${progress.total}" +
+                                    if (progress.failed > 0) " · 失败 ${progress.failed}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
 
                 RowButtonItem(
                     title = { Text(stringResource(Lang.settings_download_library_organize)) },

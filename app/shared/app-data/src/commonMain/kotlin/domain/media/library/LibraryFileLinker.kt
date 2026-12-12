@@ -59,7 +59,13 @@ interface LibraryFileLinker {
         expectedBytes: Long,
         deep: Boolean,
         sampleCount: Int,
-    ): VideoProbeResult = probeVideo(path, expectedExtension, expectedBytes, deep)
+        onProgress: ((Float) -> Unit)? = null,
+    ): VideoProbeResult {
+        onProgress?.invoke(0f)
+        val result = probeVideo(path, expectedExtension, expectedBytes, deep)
+        onProgress?.invoke(1f)
+        return result
+    }
 
     /**
      * 列出目录下的文件名 (不含路径). 用于清理搬家中断留下的残留文件, 平台不支持时返回空列表.

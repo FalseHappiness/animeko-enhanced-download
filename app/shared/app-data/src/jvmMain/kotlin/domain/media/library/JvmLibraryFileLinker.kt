@@ -190,6 +190,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         expectedBytes: Long,
         deep: Boolean,
         sampleCount: Int,
+        onProgress: ((Float) -> Unit)?,
     ): VideoProbeResult = withContext(Dispatchers.IO_) {
         try {
             val file: Path = Paths.get(path)
@@ -235,7 +236,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
             if (deep) {
-                decodeFailure(path, deep, sampleCount)?.let { reason ->
+                decodeFailure(path, deep, sampleCount, onProgress)?.let { reason ->
                     return@withContext VideoProbeResult(false, size, reason)
                 }
             }
@@ -255,7 +256,12 @@ class JvmLibraryFileLinker : LibraryFileLinker {
      * 默认只解码"片尾一段": 常见的下载损坏是"前面能播, 后面卡住", 尾部 40 秒足够暴露问题,
      * 一集通常 1~2 秒出结果; 打开"深度校验"才整片解码.
      */
-    private suspend fun decodeFailure(path: String, deep: Boolean, sampleCount: Int): String? = decodeMutex.withLock {
+    private suspend fun decodeFailure(
+        path: String,
+        deep: Boolean,
+        sampleCount: Int,
+        onProgress: ((Float) -> Unit)?,
+    ): String? = decodeMutex.withLock {
         installFfmpegLogHandler()
         val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
         decodeErrorSink = { line ->
@@ -269,25 +275,46 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         //
         // 快速模式不再只看片尾: 从"距片尾 N 秒"的候选点里随机抽若干段, 每段解码 3 秒.
         // 播放在中后段卡住/花屏时, 真正的坏点可能离片尾好几分钟, 只看片尾会漏.
+        val count = sampleCount.coerceIn(1, MAX_VERIFY_SAMPLES)
+        // 能读到时长就沿整条时间轴均匀抽样 (每段带一点随机抖动, 每次抽到的位置都不一样);
+        // 读不到时长时退化为"距片尾 N 秒"的随机点.
+        val duration = if (deep) null else readDurationSeconds(path)
         val passes: List<DecodePass> = if (deep) {
             listOf(DecodePass("整片", emptyList()))
         } else {
             buildList {
-                add(DecodePass("开头", listOf("-ss", "2", "-t", "3")))
-                val picked = SAMPLE_OFFSETS_SECONDS
-                    .shuffled(Random)
-                    .take(sampleCount.coerceIn(1, SAMPLE_OFFSETS_SECONDS.size))
-                    .sorted()
-                for (seconds in picked) {
-                    add(
-                        DecodePass(
-                            label = "距片尾约 $seconds 秒",
-                            inputArgs = listOf("-sseof", "-$seconds", "-t", "3"),
-                        ),
-                    )
+                if (duration != null && duration > 10.0) {
+                    for (index in 0 until count) {
+                        val slot = duration / count
+                        val jitter = 0.15 + Random.nextDouble() * 0.7
+                        val position = slot * index + slot * jitter
+                        val text = formatTimestamp(position)
+                        add(
+                            DecodePass(
+                                label = "第 $text 处",
+                                inputArgs = listOf("-ss", formatSeconds(position), "-t", "3"),
+                            ),
+                        )
+                    }
+                } else {
+                    add(DecodePass("开头", listOf("-ss", "2", "-t", "3")))
+                    val picked = SAMPLE_OFFSETS_SECONDS
+                        .shuffled(Random)
+                        .take((count - 1).coerceAtLeast(1))
+                        .sorted()
+                    for (seconds in picked) {
+                        add(
+                            DecodePass(
+                                label = "距片尾约 $seconds 秒",
+                                inputArgs = listOf("-sseof", "-$seconds", "-t", "3"),
+                            ),
+                        )
+                    }
                 }
             }
         }
+        val totalPasses = passes.size
+        var passIndex = 0
         var temp: java.nio.file.Path? = null
         var seekUnsupported = false
         try {
@@ -300,6 +327,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             val target = temp?.toString() ?: "-"
             for (pass in passes) {
                 errors.clear()
+                onProgress?.invoke(passIndex.toFloat() / totalPasses.coerceAtLeast(1))
+                passIndex++
                 val inputArgs = if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
                 // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
                 val session = kotlinx.coroutines.withTimeoutOrNull(
@@ -357,6 +386,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                     return@withLock "$where 解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
                 }
             }
+            onProgress?.invoke(1f)
             return@withLock null
         } catch (e: CancellationException) {
             throw e
@@ -368,6 +398,70 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             decodeErrorSink = null
             temp?.let { runCatching { java.nio.file.Files.deleteIfExists(it) } }
         }
+    }
+
+    /**
+     * 读取视频时长 (秒). 只处理 MP4/MOV (moov/mvhd), 读不到返回 `null`, 由调用方退化处理.
+     *
+     * 有了时长才能沿整条时间轴均匀抽样; 抽样点落在"某处数据坏"的位置才抓得到.
+     */
+    private fun readDurationSeconds(path: String): Double? = try {
+        java.io.RandomAccessFile(path, "r").use { raf ->
+            val fileLength = raf.length()
+            var position = 0L
+            while (position + 8 <= fileLength) {
+                raf.seek(position)
+                val size = raf.readInt().toLong() and 0xFFFFFFFFL
+                val type = ByteArray(4).also { raf.readFully(it) }.toString(Charsets.ISO_8859_1)
+                val boxSize = when {
+                    size == 1L -> {
+                        raf.readLong()
+                    }
+
+                    size == 0L -> fileLength - position
+                    else -> size
+                }
+                if (boxSize < 8) return null
+                if (type == "moov") {
+                    return readMvhdDuration(raf, position + 8, position + boxSize)
+                }
+                position += boxSize
+            }
+            null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 在 moov 里找 mvhd, 取 timescale 与 duration. */
+    private fun readMvhdDuration(raf: java.io.RandomAccessFile, from: Long, to: Long): Double? {
+        var position = from
+        while (position + 8 <= to) {
+            raf.seek(position)
+            val size = raf.readInt().toLong() and 0xFFFFFFFFL
+            val type = ByteArray(4).also { raf.readFully(it) }.toString(Charsets.ISO_8859_1)
+            if (size < 8) return null
+            if (type == "mvhd") {
+                raf.seek(position + 8)
+                val version = raf.readUnsignedByte()
+                raf.skipBytes(3)
+                if (version == 1) {
+                    raf.skipBytes(16)
+                    val timescale = raf.readInt().toLong() and 0xFFFFFFFFL
+                    val duration = raf.readLong()
+                    if (timescale <= 0) return null
+                    return duration.toDouble() / timescale
+                } else {
+                    raf.skipBytes(8)
+                    val timescale = raf.readInt().toLong() and 0xFFFFFFFFL
+                    val duration = raf.readInt().toLong() and 0xFFFFFFFFL
+                    if (timescale <= 0) return null
+                    return duration.toDouble() / timescale
+                }
+            }
+            position += size
+        }
+        return null
     }
 
     /**
@@ -636,6 +730,17 @@ actual fun createLibraryFileLinker(): LibraryFileLinker = JvmLibraryFileLinker()
 /** 单次解码校验里最多保留几条错误, 用于提示. */
 private const val MAX_DECODE_ERRORS = 20
 private const val DEFAULT_VERIFY_SAMPLES = 5
+private const val MAX_VERIFY_SAMPLES = 24
+
+private fun formatSeconds(value: Double): String = ((value * 10).toLong() / 10.0).toString()
+
+private fun formatTimestamp(seconds: Double): String {
+    val total = seconds.toLong().coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
 
 /** 抽样点: 距片尾的秒数. 覆盖后段与中段, 坏点通常在下载的后半部分. */
 private val SAMPLE_OFFSETS_SECONDS = listOf(4, 12, 25, 45, 80, 120, 200, 300, 420, 600)

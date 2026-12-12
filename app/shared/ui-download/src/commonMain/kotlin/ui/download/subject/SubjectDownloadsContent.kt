@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import me.him188.ani.app.domain.media.library.LibraryEpisodeState
 import me.him188.ani.app.ui.download.components.DownloadItem
 import me.him188.ani.app.ui.download.components.DownloadRow
 import me.him188.ani.app.ui.download.components.DownloadSelectionState
@@ -89,6 +90,9 @@ fun SubjectDownloadsContent(
     rowShape: Shape = RectangleShape,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     header: @Composable () -> Unit = {},
+    libraryStates: Map<String, LibraryEpisodeState> = emptyMap(),
+    onLibraryDetail: ((DownloadItem) -> Unit)? = null,
+    onForceTransfer: ((DownloadItem) -> Unit)? = null,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(480.dp),
@@ -147,6 +151,9 @@ fun SubjectDownloadsContent(
                         onDelete = { actions.delete(setOf(download.id)) },
                         onViewDetail = onViewDetail?.let { { it(download) } },
                         shape = rowShape,
+                        libraryState = libraryStates[download.id],
+                        onVerifyDetail = onLibraryDetail?.let { detail -> { detail(download) } },
+                        onForceTransfer = onForceTransfer?.let { force -> { force(download) } },
                     )
                 }
             }
