@@ -133,12 +133,16 @@ class DownloadManagementViewModel(
      */
     fun deleteDownloads(ids: Set<String>, deleteLibraryFiles: Boolean = false) {
         if (ids.isEmpty()) return
-        if (!deleteLibraryFiles || libraryManager == null) {
+        val manager = libraryManager
+        if (!deleteLibraryFiles || manager == null) {
+            // 删掉的集不该再留着"校验未通过"的提示, 否则删完了还会弹这个弹窗
+            manager?.forgetEpisodes(ids)
             operationRunner.run(ids, DownloadOperation.Delete)
             return
         }
         backgroundScope.launch {
-            runCatching { libraryManager.deleteEpisodeFiles(ids) }
+            runCatching { manager.deleteEpisodeFiles(ids) }
+            runCatching { manager.forgetEpisodes(ids) }
             operationRunner.run(ids, DownloadOperation.Delete)
         }
     }
@@ -168,12 +172,24 @@ class DownloadManagementViewModel(
     val libraryBulkProgress: StateFlow<LibraryBulkProgress?> =
         libraryManager?.bulkProgress ?: MutableStateFlow(null)
 
+    /** 上一次批量任务的结果, 跑完后仍保留, 让用户看得到校验是否成功. */
+    val libraryLastResult: StateFlow<LibraryBulkProgress?> =
+        libraryManager?.lastBulkResult ?: MutableStateFlow(null)
+
     /**
      * @param transferOnly 为 `true` 时跳过校验直接转移 (强制转移)
+     * @param deepVerify 本次任务的校验精度: `true` 整片解码, `false` 抽样, `null` 跟设置走
      */
-    fun runLibraryTasks(ids: Set<String>, transferOnly: Boolean = false, forceVerify: Boolean = false) {
+    fun runLibraryTasks(
+        ids: Set<String>,
+        transferOnly: Boolean = false,
+        forceVerify: Boolean = false,
+        deepVerify: Boolean? = null,
+    ) {
         if (ids.isEmpty() || libraryManager == null) return
-        backgroundScope.launch { runCatching { libraryManager.runTasks(ids, transferOnly, forceVerify) } }
+        backgroundScope.launch {
+            runCatching { libraryManager.runTasks(ids, transferOnly, forceVerify, deepVerify) }
+        }
     }
 
     /** 某一集在下载库里的路径, 用于复制路径/打开所在文件夹. */

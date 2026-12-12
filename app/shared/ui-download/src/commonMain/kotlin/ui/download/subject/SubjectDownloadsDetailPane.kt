@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
@@ -74,7 +75,10 @@ fun SubjectDownloadsDetailPane(
     /** 批量任务的总体进度. */
     libraryBulkProgress: LibraryBulkProgress? = null,
     /** 批量校验/转移 (transferOnly 为 true 时跳过校验直接转移). */
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)? = null,
+    /** (ids, transferOnly, forceVerify, deepVerify) */
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)? = null,
+    /** 上一次批量校验/转移的结果, 跑完后仍显示, 让用户知道有没有成功. */
+    libraryLastResult: LibraryBulkProgress? = null,
 ) {
     if (issues.isNotEmpty()) {
         Column(modifier) {
@@ -85,6 +89,7 @@ fun SubjectDownloadsDetailPane(
                     modifier = Modifier.fillMaxSize(), contentPadding = contentPadding, singlePane = singlePane,
                     libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
                     onRunLibraryTasks = onRunLibraryTasks,
+                    libraryLastResult = libraryLastResult,
                 )
             }
         }
@@ -110,7 +115,8 @@ private fun PaneBody(
     singlePane: Boolean,
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
+    libraryLastResult: LibraryBulkProgress?,
 ) {
     if (presenter == null) {
         SubjectDownloadsDetailPaneContent(
@@ -160,7 +166,8 @@ private fun SubjectDownloadsDetailPaneContent(
     singlePane: Boolean,
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
+    libraryLastResult: LibraryBulkProgress?,
 ) {
     SubjectDownloadsContent(
         state = state,
@@ -180,6 +187,7 @@ private fun SubjectDownloadsDetailPaneContent(
                 libraryStates = libraryStates,
                 bulkProgress = libraryBulkProgress,
                 onRunLibraryTasks = onRunLibraryTasks,
+                lastResult = libraryLastResult,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (singlePane) {
@@ -249,11 +257,12 @@ private fun SubjectDownloadsLibraryTaskBar(
     downloads: List<DownloadItem>,
     libraryStates: Map<String, LibraryEpisodeState>,
     bulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
+    lastResult: LibraryBulkProgress?,
     modifier: Modifier = Modifier,
 ) {
     val finished = downloads.filter { it.isFinished }
-    if (finished.isEmpty() && bulkProgress == null) return
+    if (finished.isEmpty() && bulkProgress == null && lastResult == null) return
 
     val stages = finished.associate { it.id to (libraryStates[it.id]?.stage ?: LibraryStage.NONE) }
     // 校验按钮: 只要这一页有下载完成的集就出现, 已校验过的也可以再校验一遍
@@ -276,6 +285,21 @@ private fun SubjectDownloadsLibraryTaskBar(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
+        }
+        // 跑完之后进度条会消失, 这里留一条结果, 否则用户不知道到底校验了没有、成功了没有
+        if (bulkProgress == null) {
+            lastResult?.let { result ->
+                Text(
+                    "${result.label}: ${result.done}/${result.total} 集" +
+                            if (result.failed > 0) ", ${result.failed} 集有问题" else ", 全部通过",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (result.failed > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                )
+            }
         }
         // 按钮与统计分成两行, 避免和"9/14 已完成 · 1.9 GB"挤在一起互相压住
         Row(
@@ -310,11 +334,12 @@ private fun SubjectDownloadsLibraryTaskBar(
             candidates = candidates,
             libraryStates = libraryStates,
             onDismiss = { dialog = null },
-            onConfirm = { ids ->
+            onConfirm = { ids, deepVerify ->
                 onRunLibraryTasks?.invoke(
                     ids,
                     mode == LibraryTaskDialogMode.Transfer,
                     mode == LibraryTaskDialogMode.Verify,
+                    deepVerify,
                 )
                 dialog = null
             },
@@ -330,9 +355,11 @@ private fun LibraryTaskSelectionDialog(
     candidates: List<DownloadItem>,
     libraryStates: Map<String, LibraryEpisodeState>,
     onDismiss: () -> Unit,
-    onConfirm: (Set<String>) -> Unit,
+    onConfirm: (Set<String>, Boolean?) -> Unit,
 ) {
     val selected = remember(mode, candidates) { mutableStateListOf<String>().apply { addAll(candidates.map { it.id }) } }
+    // 校验精度: 抽样 (快, 默认) 或整片解码 (慢, 但能把片尾的问题也查出来)
+    var deepVerify by remember(mode) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -340,6 +367,25 @@ private fun LibraryTaskSelectionDialog(
         },
         text = {
             Column {
+                if (mode == LibraryTaskDialogMode.Verify) {
+                    Text(
+                        "校验精度",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = !deepVerify, onClick = { deepVerify = false })
+                        Text("抽样校验 (快)", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(8.dp))
+                        RadioButton(selected = deepVerify, onClick = { deepVerify = true })
+                        Text("整片解码 (慢)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(
+                        "抽样会在整条时间轴上均匀取几个点; 整片解码会把整集都解一遍, 更彻底但慢很多.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = selected.size == candidates.size,
@@ -388,7 +434,12 @@ private fun LibraryTaskSelectionDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(selected.toSet()) }, enabled = selected.isNotEmpty()) {
+            TextButton(
+                onClick = {
+                    onConfirm(selected.toSet(), if (mode == LibraryTaskDialogMode.Verify) deepVerify else null)
+                },
+                enabled = selected.isNotEmpty(),
+            ) {
                 Text(if (mode == LibraryTaskDialogMode.Verify) "开始校验" else "开始转移")
             }
         },

@@ -195,6 +195,7 @@ fun DownloadManagementScreen(
     val libraryBusy by vm.libraryBusy.collectAsStateWithLifecycle()
     val libraryStates by vm.libraryStates.collectAsStateWithLifecycle()
     val libraryBulkProgress by vm.libraryBulkProgress.collectAsStateWithLifecycle()
+    val libraryLastResult by vm.libraryLastResult.collectAsStateWithLifecycle()
     var showLibraryIssues by remember { mutableStateOf(false) }
     // 删除前询问是否连下载目录里的文件一起删
     val requestDelete = rememberDeleteDownloadsHandler { ids -> vm.deleteDownloads(ids) }
@@ -221,6 +222,7 @@ fun DownloadManagementScreen(
         libraryIssues = libraryIssues,
         libraryBusy = libraryBusy,
         libraryBulkProgress = libraryBulkProgress,
+        libraryLastResult = libraryLastResult,
         onClickLibraryIssues = { showLibraryIssues = true },
         detailPaneContent = { group, selectionState ->
             // 详情栏展示的条目由 ViewModel 持有, 切换条目时上一条目的状态与选源会话随之关闭.
@@ -243,8 +245,9 @@ fun DownloadManagementScreen(
                     onClickIssues = { showLibraryIssues = true },
                     libraryStates = libraryStates,
                     libraryBulkProgress = libraryBulkProgress,
-                    onRunLibraryTasks = { ids, transferOnly, forceVerify ->
-                        vm.runLibraryTasks(ids, transferOnly, forceVerify)
+                    libraryLastResult = libraryLastResult,
+                    onRunLibraryTasks = { ids, transferOnly, forceVerify, deepVerify ->
+                        vm.runLibraryTasks(ids, transferOnly, forceVerify, deepVerify)
                     },
                 )
             }
@@ -279,6 +282,7 @@ fun DownloadManagementScreen(
     libraryIssues: List<DownloadLibraryIssue> = emptyList(),
     libraryBusy: Boolean = false,
     libraryBulkProgress: LibraryBulkProgress? = null,
+    libraryLastResult: LibraryBulkProgress? = null,
     libraryStates: Map<String, LibraryEpisodeState> = emptyMap(),
     onClickLibraryIssues: () -> Unit = {},
     detailPaneContent: (@Composable PaneScope.(group: SubjectDownloadGroup?, selectionState: DownloadSelectionState) -> Unit)? = null,

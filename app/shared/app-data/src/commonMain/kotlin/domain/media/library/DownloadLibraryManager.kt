@@ -162,6 +162,14 @@ class DownloadLibraryManager(
     /** 批量整理/校验/转移的总进度, `null` 表示没有在跑批量任务. */
     val bulkProgress: StateFlow<LibraryBulkProgress?> = _bulkProgress.asStateFlow()
 
+    private val _lastBulkResult = MutableStateFlow<LibraryBulkProgress?>(null)
+
+    /**
+     * 上一次批量任务跑完的结果. 跑完不清空, 让下载页能一直显示"校验完成 x/y · 失败 n",
+     * 否则进度条一消失用户就不知道到底有没有校验、有没有成功.
+     */
+    val lastBulkResult: StateFlow<LibraryBulkProgress?> = _lastBulkResult.asStateFlow()
+
     private fun setStage(
         cacheId: String,
         stage: LibraryStage,
@@ -247,6 +255,16 @@ class DownloadLibraryManager(
                 val root = resolveRootDir(settings)
                 DownloadLibraryLocations.setProtectedRoots(listOf(root))
                 DownloadLibraryLocations.attachStore(libraryMapPath(root))
+                // 删掉的集不该再留着"校验未通过"的提示, 这里按当前下载列表自愈一遍
+                runCatching {
+                    val alive = snapshots.mapTo(HashSet()) { it.id }
+                    if (_issues.value.any { it.cacheId !in alive }) {
+                        _issues.value = _issues.value.filter { it.cacheId in alive }
+                    }
+                    if (_episodeStates.value.keys.any { it !in alive }) {
+                        _episodeStates.value = _episodeStates.value.filterKeys { it in alive }
+                    }
+                }
                 if (!settings.downloadLibraryEnabled) return@collect
                 for (snapshot in snapshots) {
                     if (snapshot.status != MediaCacheState.COMPLETED) {
@@ -311,6 +329,12 @@ class DownloadLibraryManager(
                 result
             }
             _lastReport.value = report
+            _lastBulkResult.value = LibraryBulkProgress(
+                done = targets.size,
+                total = targets.size,
+                label = "整理完成",
+                failed = report.failed + report.broken,
+            )
             return report
         } finally {
             _bulkProgress.value = null
@@ -415,6 +439,8 @@ class DownloadLibraryManager(
         skipVerify: Boolean = false,
         /// 用户手动要求再校验一次: 不管之前是否校验/转移过, 都重新解码抽样一遍.
         forceVerify: Boolean = false,
+        /// 本次任务临时覆盖校验精度, `null` 表示跟设置走.
+        deepVerify: Boolean? = null,
     ): DownloadLibraryReport {
         val root = resolveRootDir(settings)
         val media = download.cache.origin
@@ -457,7 +483,7 @@ class DownloadLibraryManager(
             setStage(download.id, LibraryStage.VERIFYING, 0f)
             val sourceProbe = linker.probeVideoSampled(
                 localFile.filePath, extension, expectedBytes,
-                deep = settings.downloadLibraryDeepVerify,
+                deep = deepVerify ?: settings.downloadLibraryDeepVerify,
                 sampleCount = settings.downloadLibraryVerifySamples,
                 onProgress = { progress -> setStage(download.id, LibraryStage.VERIFYING, progress) },
             )
@@ -571,7 +597,7 @@ class DownloadLibraryManager(
         if (settings.downloadLibraryVerify && sourceIssue == null && result is LibraryLinkResult.Copied) {
             val probe = linker.probeVideoSampled(
                 writtenTarget.absolutePath, extension, expectedBytes,
-                deep = settings.downloadLibraryDeepVerify,
+                deep = deepVerify ?: settings.downloadLibraryDeepVerify,
                 sampleCount = settings.downloadLibraryVerifySamples,
             )
             if (!probe.ok) {
@@ -677,6 +703,22 @@ class DownloadLibraryManager(
         _issues.value = _issues.value.filterNot { it.cacheId == cacheId }
     }
 
+    /**
+     * 这些集已经从下载列表里删掉了, 顺手清掉它们的校验失败提示和阶段记录.
+     * 否则用户删完还会看到"下载后校验未通过 / 文件不存在"的弹窗.
+     */
+    fun forgetEpisodes(cacheIds: Collection<String>) {
+        if (cacheIds.isEmpty()) return
+        val keys = cacheIds.toSet()
+        removeIssues(keys)
+        _episodeStates.value = _episodeStates.value.filterKeys { it !in keys }
+        keys.forEach {
+            automaticFailures.remove(it)
+            forcedExports.remove(it)
+            runningExports.remove(it)
+        }
+    }
+
     fun removeIssues(cacheIds: Collection<String>) {
         if (cacheIds.isEmpty()) return
         val keys = cacheIds.toSet()
@@ -716,6 +758,7 @@ class DownloadLibraryManager(
         cacheIds: Collection<String>,
         transferOnly: Boolean = false,
         forceVerify: Boolean = false,
+        deepVerify: Boolean? = null,
     ): Int {
         if (cacheIds.isEmpty()) return 0
         val settings = mediaCacheSettings.flow.first()
@@ -723,13 +766,20 @@ class DownloadLibraryManager(
         _busy.value = true
         var failed = 0
         var done = 0
-        val label = if (transferOnly) "正在转移" else "正在校验并转移"
+        val label = when {
+            transferOnly -> "正在转移"
+            deepVerify == true -> "正在整片解码校验并转移"
+            else -> "正在校验并转移"
+        }
         _bulkProgress.value = LibraryBulkProgress(0, targets.size, label)
         try {
             exportMutex.withLock {
                 for (download in targets) {
                     val report = runCatching {
-                        exportOne(download, settings, skipVerify = transferOnly, forceVerify = forceVerify)
+                        exportOne(
+                            download, settings,
+                            skipVerify = transferOnly, forceVerify = forceVerify, deepVerify = deepVerify,
+                        )
                     }
                         .getOrElse {
                             failed++
@@ -742,6 +792,12 @@ class DownloadLibraryManager(
                 }
             }
         } finally {
+            _lastBulkResult.value = LibraryBulkProgress(
+                done = done,
+                total = targets.size,
+                label = if (transferOnly) "转移完成" else "校验完成",
+                failed = failed,
+            )
             _bulkProgress.value = null
             _busy.value = false
         }
