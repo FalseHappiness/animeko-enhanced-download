@@ -9,6 +9,7 @@
 
 package me.him188.ani.app.domain.media.library
 
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -337,9 +338,7 @@ class DownloadLibraryManager(
                 val states = _episodeStates.value
                 val candidates = downloads.downloads.value
                     .asSequence()
-                    .filter { download ->
-                        runCatching { download.cache.state.first() == MediaCacheState.COMPLETED }.getOrDefault(false)
-                    }
+                    .filter { download -> download.cache.state.value == MediaCacheState.COMPLETED }
                     .filter { states[it.id]?.stage != LibraryStage.TRANSFERRED }
                     .map { it.id }
                     .take(settings.downloadLibraryAutoVerifyBatch.coerceIn(1, 50))
