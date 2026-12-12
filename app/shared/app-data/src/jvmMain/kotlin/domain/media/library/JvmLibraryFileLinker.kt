@@ -10,6 +10,8 @@
 package me.him188.ani.app.domain.media.library
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -326,6 +328,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             }
             val target = temp?.toString() ?: "-"
             for (pass in passes) {
+                // 整片解码可能跑几分钟, 每段之前检查一次取消, 用户点了"取消"能及时停下
+                currentCoroutineContext().ensureActive()
                 errors.clear()
                 onProgress?.invoke(passIndex.toFloat() / totalPasses.coerceAtLeast(1))
                 passIndex++

@@ -13,6 +13,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -180,16 +181,26 @@ class DownloadManagementViewModel(
      * @param transferOnly 为 `true` 时跳过校验直接转移 (强制转移)
      * @param deepVerify 本次任务的校验精度: `true` 整片解码, `false` 抽样, `null` 跟设置走
      */
+    private var libraryTaskJob: Job? = null
+
     fun runLibraryTasks(
         ids: Set<String>,
         transferOnly: Boolean = false,
         forceVerify: Boolean = false,
         deepVerify: Boolean? = null,
     ) {
-        if (ids.isEmpty() || libraryManager == null) return
-        backgroundScope.launch {
-            runCatching { libraryManager.runTasks(ids, transferOnly, forceVerify, deepVerify) }
+        val manager = libraryManager ?: return
+        if (ids.isEmpty()) return
+        libraryTaskJob?.cancel()
+        libraryTaskJob = backgroundScope.launch {
+            runCatching { manager.runTasks(ids, transferOnly, forceVerify, deepVerify) }
         }
+    }
+
+    /** 取消正在跑的批量校验/转移 (整片解码很慢, 用户可能中途不要了). */
+    fun cancelLibraryTasks() {
+        libraryTaskJob?.cancel()
+        libraryTaskJob = null
     }
 
     /** 某一集在下载库里的路径, 用于复制路径/打开所在文件夹. */

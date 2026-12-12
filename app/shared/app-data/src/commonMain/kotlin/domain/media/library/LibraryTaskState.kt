@@ -62,6 +62,11 @@ data class LibraryBulkProgress(
     val label: String,
     /** 失败数, 用于整理结束后提示. */
     val failed: Int = 0,
+    /** 这次任务涉及哪些集. 下载页据此只在本条目显示进度, 不会串到别的番剧顶部. */
+    val cacheIds: Set<String> = emptySet(),
 ) {
     val percent: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
+
+    fun matches(ids: Collection<String>): Boolean =
+        cacheIds.isEmpty() || ids.any { it in cacheIds }
 }

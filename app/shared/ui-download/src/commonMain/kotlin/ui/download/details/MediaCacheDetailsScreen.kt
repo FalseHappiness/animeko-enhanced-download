@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -117,16 +118,30 @@ class MediaCacheDetailsPageViewModel(
         .distinctUntilChanged()
         .map { libraryManager?.libraryPathOf(cacheId) }
 
+    private var taskJob: Job? = null
+
     /** 重新校验这一集 (已校验过的也会重跑). */
     fun verifyNow() {
         val manager = libraryManager ?: return
-        backgroundScope.launch { manager.runTasks(listOf(cacheId), transferOnly = false, forceVerify = true) }
+        taskJob?.cancel()
+        taskJob = backgroundScope.launch {
+            manager.runTasks(listOf(cacheId), transferOnly = false, forceVerify = true)
+        }
     }
 
     /** 不校验, 直接把缓存文件转移到下载库. */
     fun forceTransfer() {
         val manager = libraryManager ?: return
-        backgroundScope.launch { manager.runTasks(listOf(cacheId), transferOnly = true) }
+        taskJob?.cancel()
+        taskJob = backgroundScope.launch {
+            manager.runTasks(listOf(cacheId), transferOnly = true)
+        }
+    }
+
+    /** 整片解码可能跑很久, 允许中途取消. */
+    fun cancelTask() {
+        taskJob?.cancel()
+        taskJob = null
     }
 
     val screenStateFlow =
@@ -169,6 +184,7 @@ fun MediaCacheDetailsScreen(
         navigationIcon = navigationIcon,
         onVerify = vm::verifyNow,
         onForceTransfer = vm::forceTransfer,
+        onCancelTask = vm::cancelTask,
         modifier = modifier,
         windowInsets = windowInsets,
     )
@@ -184,6 +200,7 @@ fun MediaCacheDetailsScreen(
     windowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
     onVerify: (() -> Unit)? = null,
     onForceTransfer: (() -> Unit)? = null,
+    onCancelTask: (() -> Unit)? = null,
 ) {
     Scaffold(
         modifier = modifier,
@@ -217,18 +234,22 @@ fun MediaCacheDetailsScreen(
                         .padding(vertical = 16.dp),
                     color = ListItemDefaults.containerColor, // fill gap between items
                 ) {
-                    LibraryTaskSection(
-                        state = state.library,
-                        path = state.libraryPath,
-                        onVerify = onVerify,
-                        onForceTransfer = onForceTransfer,
-                    )
-                    state.details?.let {
-                        MediaDetailsLazyGrid(
-                            it,
-                            Modifier.fillMaxHeight(),
-                            downloader = state.downloader,
+                    // Surface 内部是 Box, 多个子项会互相盖住, 必须自己排成 Column
+                    Column(Modifier.fillMaxSize()) {
+                        LibraryTaskSection(
+                            state = state.library,
+                            path = state.libraryPath,
+                            onVerify = onVerify,
+                            onForceTransfer = onForceTransfer,
+                            onCancelTask = onCancelTask,
                         )
+                        state.details?.let {
+                            MediaDetailsLazyGrid(
+                                it,
+                                Modifier.fillMaxWidth(),
+                                downloader = state.downloader,
+                            )
+                        }
                     }
                 }
             }
@@ -247,6 +268,7 @@ private fun LibraryTaskSection(
     path: String?,
     onVerify: (() -> Unit)?,
     onForceTransfer: (() -> Unit)?,
+    onCancelTask: (() -> Unit)?,
 ) {
     val toaster = LocalToaster.current
     val clipboard = LocalClipboard.current
@@ -354,6 +376,11 @@ private fun LibraryTaskSection(
             }
             onForceTransfer?.let {
                 TextButton(onClick = it, enabled = !busy) { Text("强制转移") }
+            }
+            if (busy) {
+                onCancelTask?.let {
+                    TextButton(onClick = it) { Text("取消") }
+                }
             }
         }
     }

@@ -249,6 +249,7 @@ fun DownloadManagementScreen(
                     onRunLibraryTasks = { ids, transferOnly, forceVerify, deepVerify ->
                         vm.runLibraryTasks(ids, transferOnly, forceVerify, deepVerify)
                     },
+                    onCancelLibraryTasks = { vm.cancelLibraryTasks() },
                 )
             }
         },

@@ -9,6 +9,8 @@
 
 package me.him188.ani.app.ui.download.details
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -417,17 +419,32 @@ fun MediaDetailsLazyGrid(
             }
         }
         if (details.localCacheFilePath != null) {
+            val localPath = details.localCacheFilePath
             item {
                 ListItem(
                     headlineContent = { Text(stringResource(Lang.cache_details_local_cache_path)) },
                     leadingContent = { Icon(Icons.Rounded.VideoFile, contentDescription = null) },
                     supportingContent = {
                         SelectionContainer {
-                            Text(details.localCacheFilePath.toString(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(localPath.toString(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    // 点这一行直接用文件管理器定位; 右边两个图标分别复制路径和打开
+                    modifier = Modifier.clickable {
+                        val revealer = fileRevealer ?: return@clickable
+                        scope.launch {
+                            if (!revealer.revealFile(localPath)) {
+                                toaster.toast(
+                                    getString(Lang.cache_details_open_file_failed, localPath.inSystem.absolutePath),
+                                )
+                            }
                         }
                     },
                     trailingContent = {
-                        browseFile(details.localCacheFilePath)
+                        Row {
+                            copyContent { localPath.toString() }
+                            browseFile(localPath)
+                        }
                     },
                 )
             }

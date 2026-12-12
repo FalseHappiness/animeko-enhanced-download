@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.io.files.Path
@@ -314,17 +316,21 @@ class DownloadLibraryManager(
         _busy.value = true
         try {
             val targets = downloads.downloads.value.filter { it.cache.state.first() == MediaCacheState.COMPLETED }
-            _bulkProgress.value = LibraryBulkProgress(0, targets.size, "正在整理已完成下载")
+            val targetIds = targets.mapTo(HashSet()) { it.id }
+            _bulkProgress.value = LibraryBulkProgress(0, targets.size, "正在整理已完成下载", cacheIds = targetIds)
             val report = exportMutex.withLock {
                 var result = DownloadLibraryReport(rootDir = resolveRootDir(settings))
                 exportedKeys.clear()
                 automaticFailures.clear()
                 var done = 0
                 for (download in targets) {
+                    currentCoroutineContext().ensureActive()
                     runCatching { exportOne(download, settings) }
                         .onSuccess { result = result + it }
                     done++
-                    _bulkProgress.value = LibraryBulkProgress(done, targets.size, "正在整理已完成下载")
+                    _bulkProgress.value = LibraryBulkProgress(
+                        done, targets.size, "正在整理已完成下载", cacheIds = targetIds,
+                    )
                 }
                 result
             }
@@ -334,6 +340,7 @@ class DownloadLibraryManager(
                 total = targets.size,
                 label = "整理完成",
                 failed = report.failed + report.broken,
+                cacheIds = targetIds,
             )
             return report
         } finally {
@@ -771,10 +778,13 @@ class DownloadLibraryManager(
             deepVerify == true -> "正在整片解码校验并转移"
             else -> "正在校验并转移"
         }
-        _bulkProgress.value = LibraryBulkProgress(0, targets.size, label)
+        _bulkProgress.value = LibraryBulkProgress(0, targets.size, label, cacheIds = targets.mapTo(HashSet()) { it.id })
+        var cancelled = false
         try {
             exportMutex.withLock {
                 for (download in targets) {
+                    // 用户点了"取消"就不用再跑下一集
+                    currentCoroutineContext().ensureActive()
                     val report = runCatching {
                         exportOne(
                             download, settings,
@@ -788,15 +798,26 @@ class DownloadLibraryManager(
                     if (report.failed > 0 || report.broken > 0) failed++
                     _lastReport.value = _lastReport.value + report
                     done++
-                    _bulkProgress.value = LibraryBulkProgress(done, targets.size, label, failed = failed)
+                    _bulkProgress.value = LibraryBulkProgress(
+                        done, targets.size, label, failed = failed,
+                        cacheIds = targets.mapTo(HashSet()) { it.id },
+                    )
                 }
             }
+        } catch (e: CancellationException) {
+            cancelled = true
+            throw e
         } finally {
             _lastBulkResult.value = LibraryBulkProgress(
                 done = done,
                 total = targets.size,
-                label = if (transferOnly) "转移完成" else "校验完成",
+                label = when {
+                    cancelled -> "已取消"
+                    transferOnly -> "转移完成"
+                    else -> "校验完成"
+                },
                 failed = failed,
+                cacheIds = targets.mapTo(HashSet()) { it.id },
             )
             _bulkProgress.value = null
             _busy.value = false

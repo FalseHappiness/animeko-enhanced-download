@@ -79,6 +79,8 @@ fun SubjectDownloadsDetailPane(
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)? = null,
     /** 上一次批量校验/转移的结果, 跑完后仍显示, 让用户知道有没有成功. */
     libraryLastResult: LibraryBulkProgress? = null,
+    /** 取消正在跑的批量校验/转移. */
+    onCancelLibraryTasks: (() -> Unit)? = null,
 ) {
     if (issues.isNotEmpty()) {
         Column(modifier) {
@@ -90,6 +92,7 @@ fun SubjectDownloadsDetailPane(
                     libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
                     onRunLibraryTasks = onRunLibraryTasks,
                     libraryLastResult = libraryLastResult,
+                    onCancelLibraryTasks = onCancelLibraryTasks,
                 )
             }
         }
@@ -101,6 +104,7 @@ fun SubjectDownloadsDetailPane(
         libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
         onRunLibraryTasks = onRunLibraryTasks,
         libraryLastResult = libraryLastResult,
+        onCancelLibraryTasks = onCancelLibraryTasks,
     )
 }
 
@@ -118,6 +122,7 @@ private fun PaneBody(
     libraryBulkProgress: LibraryBulkProgress?,
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
     libraryLastResult: LibraryBulkProgress?,
+    onCancelLibraryTasks: (() -> Unit)?,
 ) {
     if (presenter == null) {
         SubjectDownloadsDetailPaneContent(
@@ -151,6 +156,7 @@ private fun PaneBody(
                 libraryBulkProgress = libraryBulkProgress,
                 onRunLibraryTasks = onRunLibraryTasks,
                 libraryLastResult = libraryLastResult,
+                onCancelLibraryTasks = onCancelLibraryTasks,
             )
         }
     }
@@ -171,6 +177,7 @@ private fun SubjectDownloadsDetailPaneContent(
     libraryBulkProgress: LibraryBulkProgress?,
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
     libraryLastResult: LibraryBulkProgress?,
+    onCancelLibraryTasks: (() -> Unit)?,
 ) {
     SubjectDownloadsContent(
         state = state,
@@ -191,6 +198,7 @@ private fun SubjectDownloadsDetailPaneContent(
                 bulkProgress = libraryBulkProgress,
                 onRunLibraryTasks = onRunLibraryTasks,
                 lastResult = libraryLastResult,
+                onCancel = onCancelLibraryTasks,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (singlePane) {
@@ -262,10 +270,15 @@ private fun SubjectDownloadsLibraryTaskBar(
     bulkProgress: LibraryBulkProgress?,
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
     lastResult: LibraryBulkProgress?,
+    onCancel: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val finished = downloads.filter { it.isFinished }
-    if (finished.isEmpty() && bulkProgress == null && lastResult == null) return
+    // 进度只属于这次任务涉及的集, 不要把 A 番剧的进度显示到 B 番剧顶部
+    val ownIds = downloads.map { it.id }
+    val running = bulkProgress?.takeIf { it.matches(ownIds) }
+    val result = lastResult?.takeIf { it.matches(ownIds) }
+    if (finished.isEmpty() && running == null && result == null) return
 
     val stages = finished.associate { it.id to (libraryStates[it.id]?.stage ?: LibraryStage.NONE) }
     // 校验按钮: 只要这一页有下载完成的集就出现, 已校验过的也可以再校验一遍
@@ -279,19 +292,26 @@ private fun SubjectDownloadsLibraryTaskBar(
     var dialog by remember { mutableStateOf<LibraryTaskDialogMode?>(null) }
 
     Column(modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        bulkProgress?.let { progress ->
+        running?.let { progress ->
             LinearProgressIndicator(progress = { progress.percent }, modifier = Modifier.fillMaxWidth())
-            Text(
-                "${progress.label} ${progress.done}/${progress.total}" +
-                        if (progress.failed > 0) " · 失败 ${progress.failed}" else "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${progress.label} ${progress.done}/${progress.total}" +
+                            if (progress.failed > 0) " · 失败 ${progress.failed}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).padding(top = 4.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (onCancel != null) {
+                    TextButton(onClick = onCancel) { Text("取消", style = MaterialTheme.typography.labelMedium) }
+                }
+            }
         }
         // 跑完之后进度条会消失, 这里留一条结果, 否则用户不知道到底校验了没有、成功了没有
-        if (bulkProgress == null) {
-            lastResult?.let { result ->
+        if (running == null) {
+            result?.let { result ->
                 Text(
                     "${result.label}: ${result.done}/${result.total} 集" +
                             if (result.failed > 0) ", ${result.failed} 集有问题" else ", 全部通过",
