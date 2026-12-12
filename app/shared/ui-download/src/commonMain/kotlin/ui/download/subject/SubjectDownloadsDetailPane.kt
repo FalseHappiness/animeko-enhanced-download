@@ -9,6 +9,7 @@
 
 package me.him188.ani.app.ui.download.subject
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,10 +75,6 @@ fun SubjectDownloadsDetailPane(
     libraryBulkProgress: LibraryBulkProgress? = null,
     /** 批量校验/转移 (transferOnly 为 true 时跳过校验直接转移). */
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)? = null,
-    /** 单集"强制转移". */
-    onForceTransfer: ((String) -> Unit)? = null,
-    /** 单集校验详情. */
-    onShowLibraryDetail: ((DownloadItem) -> Unit)? = null,
 ) {
     if (issues.isNotEmpty()) {
         Column(modifier) {
@@ -87,8 +84,7 @@ fun SubjectDownloadsDetailPane(
                     presenter, loadingTitle, selectionState, onPlay, onViewDetail,
                     modifier = Modifier.fillMaxSize(), contentPadding = contentPadding, singlePane = singlePane,
                     libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
-                    onRunLibraryTasks = onRunLibraryTasks, onForceTransfer = onForceTransfer,
-                    onShowLibraryDetail = onShowLibraryDetail,
+                    onRunLibraryTasks = onRunLibraryTasks,
                 )
             }
         }
@@ -98,8 +94,7 @@ fun SubjectDownloadsDetailPane(
         presenter, loadingTitle, selectionState, onPlay, onViewDetail,
         modifier = modifier, contentPadding = contentPadding, singlePane = singlePane,
         libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
-        onRunLibraryTasks = onRunLibraryTasks, onForceTransfer = onForceTransfer,
-        onShowLibraryDetail = onShowLibraryDetail,
+        onRunLibraryTasks = onRunLibraryTasks,
     )
 }
 
@@ -116,8 +111,6 @@ private fun PaneBody(
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
-    onForceTransfer: ((String) -> Unit)?,
-    onShowLibraryDetail: ((DownloadItem) -> Unit)?,
 ) {
     if (presenter == null) {
         SubjectDownloadsDetailPaneContent(
@@ -133,8 +126,6 @@ private fun PaneBody(
             libraryStates = libraryStates,
             libraryBulkProgress = libraryBulkProgress,
             onRunLibraryTasks = onRunLibraryTasks,
-            onForceTransfer = onForceTransfer,
-            onShowLibraryDetail = onShowLibraryDetail,
         )
     } else {
         SubjectDownloadsHost(presenter) { state, actions, sourceInfo ->
@@ -151,8 +142,6 @@ private fun PaneBody(
                 libraryStates = libraryStates,
                 libraryBulkProgress = libraryBulkProgress,
                 onRunLibraryTasks = onRunLibraryTasks,
-                onForceTransfer = onForceTransfer,
-                onShowLibraryDetail = onShowLibraryDetail,
             )
         }
     }
@@ -172,8 +161,6 @@ private fun SubjectDownloadsDetailPaneContent(
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
-    onForceTransfer: ((String) -> Unit)?,
-    onShowLibraryDetail: ((DownloadItem) -> Unit)?,
 ) {
     SubjectDownloadsContent(
         state = state,
@@ -186,16 +173,14 @@ private fun SubjectDownloadsDetailPaneContent(
         rowShape = if (singlePane) RectangleShape else MaterialTheme.shapes.medium,
         contentPadding = contentPadding,
         libraryStates = libraryStates,
-        onLibraryDetail = onShowLibraryDetail,
-        onForceTransfer = onForceTransfer?.let { force -> { item: DownloadItem -> force(item.id) } },
-        onVerifyEpisode = onRunLibraryTasks?.let { run -> { item: DownloadItem -> run(setOf(item.id), false, true) } },
-        onOpenLibraryPath = rememberOpenPathOpener().let { opener -> { path: String -> opener(path) } },
         header = {
+            Column(Modifier.fillMaxWidth()) {
             SubjectDownloadsLibraryTaskBar(
                 downloads = state.downloads,
                 libraryStates = libraryStates,
                 bulkProgress = libraryBulkProgress,
                 onRunLibraryTasks = onRunLibraryTasks,
+                modifier = Modifier.fillMaxWidth(),
             )
             if (singlePane) {
                 SubjectDownloadsSummaryRow(
@@ -214,6 +199,7 @@ private fun SubjectDownloadsDetailPaneContent(
                     onPauseAll = actions.pauseAll,
                     onResumeAll = actions.resumeAll,
                 )
+            }
             }
         },
     )
@@ -264,6 +250,7 @@ private fun SubjectDownloadsLibraryTaskBar(
     libraryStates: Map<String, LibraryEpisodeState>,
     bulkProgress: LibraryBulkProgress?,
     onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val finished = downloads.filter { it.isFinished }
     if (finished.isEmpty() && bulkProgress == null) return
@@ -279,7 +266,7 @@ private fun SubjectDownloadsLibraryTaskBar(
 
     var dialog by remember { mutableStateOf<LibraryTaskDialogMode?>(null) }
 
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+    Column(modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         bulkProgress?.let { progress ->
             LinearProgressIndicator(progress = { progress.percent }, modifier = Modifier.fillMaxWidth())
             Text(
@@ -290,7 +277,11 @@ private fun SubjectDownloadsLibraryTaskBar(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // 按钮与统计分成两行, 避免和"9/14 已完成 · 1.9 GB"挤在一起互相压住
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (pendingVerify.isNotEmpty() && onRunLibraryTasks != null) {
                 TextButton(onClick = { dialog = LibraryTaskDialogMode.Verify }) {
                     Text("校验 ${pendingVerify.size} 集")
@@ -298,18 +289,18 @@ private fun SubjectDownloadsLibraryTaskBar(
             }
             if (allVerified && pendingTransfer.isNotEmpty() && onRunLibraryTasks != null) {
                 TextButton(onClick = { dialog = LibraryTaskDialogMode.Transfer }) {
-                    Text("转移到下载库 ${pendingTransfer.size} 集")
+                    Text("转移 ${pendingTransfer.size} 集")
                 }
             }
-            Spacer(Modifier.weight(1f))
-            val verifiedCount = finished.count { stages[it.id] == LibraryStage.VERIFIED || stages[it.id] == LibraryStage.TRANSFERRED }
-            val transferredCount = finished.count { stages[it.id] == LibraryStage.TRANSFERRED }
-            Text(
-                "已校验 $verifiedCount / 已转移 $transferredCount / 共 ${finished.size}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
+        val verifiedCount = finished.count { stages[it.id] == LibraryStage.VERIFIED || stages[it.id] == LibraryStage.TRANSFERRED }
+        val transferredCount = finished.count { stages[it.id] == LibraryStage.TRANSFERRED }
+        Text(
+            "已校验 $verifiedCount · 已转移 $transferredCount · 共 ${finished.size}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 
     dialog?.let { mode ->

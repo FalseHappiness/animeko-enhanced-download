@@ -96,18 +96,8 @@ fun DownloadRow(
     onDelete: () -> Unit,
     onViewDetail: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    /** 这一集"校验 -> 转移"的阶段, 下载完成后显示在行内. */
+    /** 这一集"校验 -> 转移"的阶段, 下载完成后只显示状态和进度. */
     libraryState: LibraryEpisodeState? = null,
-    /** 点"校验详情"时打开详情弹窗. */
-    onVerifyDetail: (() -> Unit)? = null,
-    /** 用户确认能播时, 忽略校验直接转移. */
-    onForceTransfer: (() -> Unit)? = null,
-    /** 单集重新校验 (含已校验过的). */
-    onVerify: (() -> Unit)? = null,
-    /** 复制这一集的本地路径. */
-    onCopyPath: ((String) -> Unit)? = null,
-    /** 用其它应用打开这一集所在文件夹. */
-    onOpenLibraryPath: ((String) -> Boolean)? = null,
     showSubjectTitle: Boolean = false,
     // 设计稿: 手机上行通栏无圆角 (选中高亮铺满全宽), 宽屏详情栏内为圆角.
     shape: Shape = MaterialTheme.shapes.medium,
@@ -218,11 +208,6 @@ fun DownloadRow(
                                     }
                                 },
                                 onDelete = { showConfirmDelete = true },
-                                onVerify = onVerify,
-                                onForceTransfer = onForceTransfer,
-                                libraryPath = libraryState?.targetPath,
-                                onCopyPath = onCopyPath,
-                                onOpenPath = onOpenLibraryPath,
                             )
                         }
                     }
@@ -263,31 +248,18 @@ fun DownloadRow(
             }
 
             if (libraryState != null && libraryState.stage != LibraryStage.NONE) {
-                LibraryStageRow(
-                    state = libraryState,
-                    onVerifyDetail = onVerifyDetail,
-                    onForceTransfer = onForceTransfer,
-                    onCopyPath = onCopyPath,
-                    onOpenPath = onOpenLibraryPath,
-                )
+                LibraryStageRow(state = libraryState)
             }
         }
     }
 }
 
 /**
- * 下载完成后的加工状态: 校验进度 -> 转移进度, 以及校验/转移结果.
+ * 下载完成后的加工状态: 只显示"校验中/已校验/校验未通过/转移中/已转移"和进度.
+ * 详细操作 (重新校验、强制转移、本地路径) 都在"更多信息"页.
  */
 @Composable
-private fun LibraryStageRow(
-    state: LibraryEpisodeState,
-    onVerifyDetail: (() -> Unit)?,
-    onForceTransfer: (() -> Unit)?,
-    onCopyPath: ((String) -> Unit)?,
-    onOpenPath: ((String) -> Boolean)?,
-) {
-    var showPathMenu by remember { mutableStateOf(false) }
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+private fun LibraryStageRow(state: LibraryEpisodeState) {
     val failed = state.stage == LibraryStage.VERIFY_FAILED || state.stage == LibraryStage.TRANSFER_FAILED
     val label = when (state.stage) {
         LibraryStage.VERIFYING -> "校验中 ${(state.progress * 100).toInt()}%"
@@ -322,44 +294,6 @@ private fun LibraryStageRow(
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
         )
-        if (failed) {
-            onVerifyDetail?.let { TextButton(onClick = it) { Text("校验详情", style = MaterialTheme.typography.labelMedium) } }
-        }
-        if (state.stage == LibraryStage.VERIFY_FAILED) {
-            onForceTransfer?.let { TextButton(onClick = it) { Text("强制转移", style = MaterialTheme.typography.labelMedium) } }
-        }
-    }
-
-    // 本地路径: 点一下可以复制, 或用 MT 管理器/系统文件管理器打开所在文件夹
-    val path = state.targetPath
-    if (path != null) {
-        Box {
-            Text(
-                "本地路径: $path",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().clickable { showPathMenu = true },
-            )
-            DropdownMenu(expanded = showPathMenu, onDismissRequest = { showPathMenu = false }) {
-                DropdownMenuItem(
-                    text = { Text("复制路径") },
-                    onClick = {
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(path))
-                        onCopyPath?.invoke(path)
-                        showPathMenu = false
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("用其它应用打开所在文件夹") },
-                    onClick = {
-                        onOpenPath?.invoke(path)
-                        showPathMenu = false
-                    },
-                )
-            }
-        }
     }
 }
 

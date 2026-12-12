@@ -9,7 +9,12 @@
 
 package me.him188.ani.app.ui.download.details
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,39 +23,57 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import me.him188.ani.app.domain.media.cache.MediaCache
+import me.him188.ani.app.domain.media.library.DownloadLibraryManager
+import me.him188.ani.app.domain.media.library.LibraryEpisodeState
+import me.him188.ani.app.domain.media.library.LibraryStage
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.ui.foundation.AbstractViewModel
 import me.him188.ani.app.ui.foundation.animation.AniAnimatedVisibility
 import me.him188.ani.app.ui.foundation.animation.LocalAniMotionScheme
 import me.him188.ani.app.ui.foundation.interaction.WindowDragArea
+import me.him188.ani.app.ui.download.rememberOpenPathOpener
 import me.him188.ani.app.ui.foundation.theme.AniThemeDefaults
+import me.him188.ani.app.ui.foundation.widgets.LocalToaster
 import me.him188.ani.app.ui.lang.Lang
 import me.him188.ani.app.ui.lang.cache_details_title
 import me.him188.ani.datasources.api.source.MediaSourceInfo
 import me.him188.ani.utils.coroutines.sampleWithInitial
 import me.him188.ani.utils.logging.logger
 import org.jetbrains.compose.resources.stringResource
+import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
+import org.koin.mp.KoinPlatform
 import org.koin.core.component.inject
 
 @Stable
@@ -59,6 +82,8 @@ class MediaCacheDetailsPageViewModel(
 ) : AbstractViewModel(), KoinComponent {
     private val downloadManager: MediaDownloadManager by inject()
     private val mediaSourceManager: MediaSourceManager by inject()
+    private val libraryManager: DownloadLibraryManager? =
+        runCatching { KoinPlatform.getKoin().getOrNull<DownloadLibraryManager>() }.getOrNull()
 
     private val mediaCacheFlow = downloadManager.downloads
         .map { list -> list.firstOrNull { it.id == cacheId }?.cache }
@@ -81,10 +106,34 @@ class MediaCacheDetailsPageViewModel(
         }.sampleWithInitial(1.seconds)
     }
 
+    private val libraryStateFlow = libraryManager?.episodeStates?.map { it[cacheId] } ?: flowOf(null)
+
+    /**
+     * 下载库里的实际文件路径. 校验/转移阶段变化时重算, 因为转移完成后才有目标文件.
+     */
+    private val libraryPathFlow = libraryStateFlow
+        .map { it?.stage }
+        .distinctUntilChanged()
+        .map { libraryManager?.libraryPathOf(cacheId) }
+
+    /** 重新校验这一集 (已校验过的也会重跑). */
+    fun verifyNow() {
+        val manager = libraryManager ?: return
+        backgroundScope.launch { manager.runTasks(listOf(cacheId), transferOnly = false, forceVerify = true) }
+    }
+
+    /** 不校验, 直接把缓存文件转移到下载库. */
+    fun forceTransfer() {
+        val manager = libraryManager ?: return
+        backgroundScope.launch { manager.runTasks(listOf(cacheId), transferOnly = true) }
+    }
+
     val screenStateFlow =
         combine(sourceInfoFlow, mediaCacheFlow) { sourceInfo, mediaCache ->
             createMediaCacheDetailsScreenState(mediaCache, sourceInfo)
         }.combine(downloaderFlow) { state, downloader -> state.copy(downloader = downloader) }
+            .combine(libraryStateFlow) { state, library -> state.copy(library = library) }
+            .combine(libraryPathFlow) { state, path -> state.copy(libraryPath = path) }
             .stateInBackground(MediaCacheDetailsScreenState(null))
 }
 
@@ -100,6 +149,10 @@ internal suspend fun createMediaCacheDetailsScreenState(
 data class MediaCacheDetailsScreenState(
     val details: MediaDetails?, // null for placeholder
     val downloader: DownloaderDetails? = null,
+    /** 这一集在下载库里的"校验 -> 转移"阶段. */
+    val library: LibraryEpisodeState? = null,
+    /** 下载库里的实际文件路径, 可能为空 (还没转移). */
+    val libraryPath: String? = null,
 )
 
 @Composable
@@ -113,6 +166,8 @@ fun MediaCacheDetailsScreen(
     MediaCacheDetailsScreen(
         state = screenState,
         navigationIcon = navigationIcon,
+        onVerify = vm::verifyNow,
+        onForceTransfer = vm::forceTransfer,
         modifier = modifier,
         windowInsets = windowInsets,
     )
@@ -126,6 +181,8 @@ fun MediaCacheDetailsScreen(
     navigationIcon: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     windowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+    onVerify: (() -> Unit)? = null,
+    onForceTransfer: (() -> Unit)? = null,
 ) {
     Scaffold(
         modifier = modifier,
@@ -159,6 +216,12 @@ fun MediaCacheDetailsScreen(
                         .padding(vertical = 16.dp),
                     color = ListItemDefaults.containerColor, // fill gap between items
                 ) {
+                    LibraryTaskSection(
+                        state = state.library,
+                        path = state.libraryPath,
+                        onVerify = onVerify,
+                        onForceTransfer = onForceTransfer,
+                    )
                     state.details?.let {
                         MediaDetailsLazyGrid(
                             it,
@@ -167,6 +230,129 @@ fun MediaCacheDetailsScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * "更多信息"页里的下载库区块: 阶段、本地文件路径 (可复制/用其它应用打开), 以及重新校验、强制转移.
+ *
+ * 这些操作原本直接挂在每集横幅上, 会挤在剧集标题里, 现在统一收进详情页.
+ */
+@Composable
+private fun LibraryTaskSection(
+    state: LibraryEpisodeState?,
+    path: String?,
+    onVerify: (() -> Unit)?,
+    onForceTransfer: (() -> Unit)?,
+) {
+    val toaster = LocalToaster.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val openPath = rememberOpenPathOpener()
+    var showPathMenu by remember { mutableStateOf(false) }
+
+    val stage = state?.stage ?: LibraryStage.NONE
+    val busy = state?.isBusy == true
+    val progress = state?.progress ?: 0f
+    val label = when (stage) {
+        LibraryStage.VERIFYING -> "校验中 ${(progress * 100).toInt()}%"
+        LibraryStage.VERIFIED -> "已校验 ✓"
+        LibraryStage.VERIFY_FAILED -> "校验未通过"
+        LibraryStage.TRANSFERRING -> "转移中 ${(progress * 100).toInt()}%"
+        LibraryStage.TRANSFERRED -> "已转移 ✓"
+        LibraryStage.TRANSFER_FAILED -> "转移失败"
+        LibraryStage.SKIPPED -> "未校验"
+        LibraryStage.NONE -> "未校验"
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "下载库",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = when {
+                    stage == LibraryStage.VERIFY_FAILED || stage == LibraryStage.TRANSFER_FAILED ->
+                        MaterialTheme.colorScheme.error
+
+                    stage == LibraryStage.VERIFIED || stage == LibraryStage.TRANSFERRED ->
+                        MaterialTheme.colorScheme.primary
+
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
+        state?.message?.takeIf { it.isNotBlank() }?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (stage == LibraryStage.VERIFY_FAILED || stage == LibraryStage.TRANSFER_FAILED) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
+        if (!path.isNullOrBlank()) {
+            Box {
+                Text(
+                    path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showPathMenu = true }
+                        .padding(vertical = 4.dp),
+                )
+                DropdownMenu(expanded = showPathMenu, onDismissRequest = { showPathMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("复制路径") },
+                        onClick = {
+                            scope.launch {
+                                clipboard.setClipEntryText(path)
+                                toaster.toast("已复制路径")
+                            }
+                            showPathMenu = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("用其它应用打开所在文件夹") },
+                        onClick = {
+                            if (!openPath(path)) toaster.toast("没有找到可以打开该路径的应用")
+                            showPathMenu = false
+                        },
+                    )
+                }
+            }
+        } else if (stage == LibraryStage.NONE) {
+            Text(
+                "还没有转移, 校验通过后会搬到下载目录.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            onVerify?.let {
+                TextButton(onClick = it, enabled = !busy) { Text("重新校验") }
+            }
+            onForceTransfer?.let {
+                TextButton(onClick = it, enabled = !busy) { Text("强制转移") }
             }
         }
     }
