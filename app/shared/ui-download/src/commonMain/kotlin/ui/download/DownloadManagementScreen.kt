@@ -873,7 +873,7 @@ internal fun DownloadActionDropdown(
     /** 这一集在下载库里的路径, 用于复制/打开所在文件夹. */
     libraryPath: String? = null,
     onCopyPath: ((String) -> Unit)? = null,
-    onOpenPath: ((String) -> Unit)? = null,
+    onOpenPath: ((String) -> Boolean)? = null,
 ) {
     val toaster = LocalToaster.current
     val resumeDownloadText = stringResource(Lang.cache_episode_resume_download)

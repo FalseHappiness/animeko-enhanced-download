@@ -107,7 +107,7 @@ fun DownloadRow(
     /** 复制这一集的本地路径. */
     onCopyPath: ((String) -> Unit)? = null,
     /** 用其它应用打开这一集所在文件夹. */
-    onOpenLibraryPath: ((String) -> Unit)? = null,
+    onOpenLibraryPath: ((String) -> Boolean)? = null,
     showSubjectTitle: Boolean = false,
     // 设计稿: 手机上行通栏无圆角 (选中高亮铺满全宽), 宽屏详情栏内为圆角.
     shape: Shape = MaterialTheme.shapes.medium,
@@ -284,7 +284,7 @@ private fun LibraryStageRow(
     onVerifyDetail: (() -> Unit)?,
     onForceTransfer: (() -> Unit)?,
     onCopyPath: ((String) -> Unit)?,
-    onOpenPath: ((String) -> Unit)?,
+    onOpenPath: ((String) -> Boolean)?,
 ) {
     var showPathMenu by remember { mutableStateOf(false) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current

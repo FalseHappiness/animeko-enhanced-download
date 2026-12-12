@@ -95,7 +95,7 @@ fun SubjectDownloadsContent(
     onForceTransfer: ((DownloadItem) -> Unit)? = null,
     onVerifyEpisode: ((DownloadItem) -> Unit)? = null,
     onCopyPath: ((String) -> Unit)? = null,
-    onOpenLibraryPath: ((String) -> Unit)? = null,
+    onOpenLibraryPath: ((String) -> Boolean)? = null,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(480.dp),
