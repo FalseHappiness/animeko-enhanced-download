@@ -189,7 +189,7 @@ private fun SubjectDownloadsDetailPaneContent(
         onLibraryDetail = onShowLibraryDetail,
         onForceTransfer = onForceTransfer?.let { force -> { item: DownloadItem -> force(item.id) } },
         onVerifyEpisode = onRunLibraryTasks?.let { run -> { item: DownloadItem -> run(setOf(item.id), false, true) } },
-        onOpenLibraryPath = rememberOpenPathOpener(),
+        onOpenLibraryPath = rememberOpenPathOpener().let { opener -> { path: String -> opener(path) } },
         header = {
             SubjectDownloadsLibraryTaskBar(
                 downloads = state.downloads,

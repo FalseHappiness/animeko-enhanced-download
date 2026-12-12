@@ -35,7 +35,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
@@ -978,7 +982,8 @@ internal fun DownloadActionDropdown(
                         text = { Text("用其它应用打开所在文件夹") },
                         leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
                         onClick = {
-                            if (!open(libraryPath)) toaster.toast("没有找到可以打开该路径的应用")
+                            val opened = open(libraryPath)
+                            if (!opened) toaster.toast("没有找到可以打开该路径的应用")
                             onDismiss()
                         },
                     )
