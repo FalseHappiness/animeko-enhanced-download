@@ -139,6 +139,7 @@ private fun PaneBody(
             libraryBulkProgress = libraryBulkProgress,
             onRunLibraryTasks = onRunLibraryTasks,
             libraryLastResult = libraryLastResult,
+            onCancelLibraryTasks = onCancelLibraryTasks,
         )
     } else {
         SubjectDownloadsHost(presenter) { state, actions, sourceInfo ->
