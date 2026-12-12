@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -164,6 +165,14 @@ class DownloadLibraryManager(
     /** 批量整理/校验/转移的总进度, `null` 表示没有在跑批量任务. */
     val bulkProgress: StateFlow<LibraryBulkProgress?> = _bulkProgress.asStateFlow()
 
+    private val _tasks = MutableStateFlow<List<LibraryBulkProgress>>(emptyList())
+
+    /**
+     * 正在跑或排队中的批量任务. 每个番剧只关心自己那批 (按 cacheIds 过滤),
+     * 这样在 A 番剧点校验、再去 B 番剧点校验时, 两边都能看到自己的状态 (B 显示"排队中").
+     */
+    val tasks: StateFlow<List<LibraryBulkProgress>> = _tasks.asStateFlow()
+
     private val _lastBulkResult = MutableStateFlow<LibraryBulkProgress?>(null)
 
     /**
@@ -210,6 +219,7 @@ class DownloadLibraryManager(
                 DownloadLibraryLocations.attachStore(libraryMapPath(root))
             }
         }
+        startAutoVerifyLoop()
         scope.launch {
             downloads.snapshots().collect { snapshots ->
                 // 有下载在进行时顶住前台服务, 顺便把进度放进通知栏, 避免切到后台后下载被系统掐断
@@ -303,6 +313,44 @@ class DownloadLibraryManager(
                         forcedExports.remove(download.id)
                         scheduleExport(download, settings, manual = false)
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * 后台自动巡检: 每隔 [MediaCacheSettings.downloadLibraryAutoVerifyIntervalMinutes] 分钟,
+     * 挑最多 [MediaCacheSettings.downloadLibraryAutoVerifyBatch] 集还没转移的做一次校验.
+     * 处理的是"手动点校验容易被忘掉"的情况, 关掉开关就完全不跑.
+     */
+    private fun startAutoVerifyLoop() {
+        scope.launch {
+            var lastRun = TimeSource.Monotonic.markNow()
+            while (true) {
+                delay(60.seconds)
+                val settings = runCatching { mediaCacheSettings.flow.first() }.getOrNull() ?: continue
+                if (!settings.downloadLibraryEnabled || !settings.downloadLibraryVerify) continue
+                if (!settings.downloadLibraryAutoVerifyEnabled) continue
+                val interval = settings.downloadLibraryAutoVerifyIntervalMinutes.coerceIn(5, 24 * 60).minutes
+                if (lastRun.elapsedNow() < interval) continue
+                lastRun = TimeSource.Monotonic.markNow()
+                val states = _episodeStates.value
+                val candidates = downloads.downloads.value
+                    .asSequence()
+                    .filter { download ->
+                        runCatching { download.cache.state.first() == MediaCacheState.COMPLETED }.getOrDefault(false)
+                    }
+                    .filter { states[it.id]?.stage != LibraryStage.TRANSFERRED }
+                    .map { it.id }
+                    .take(settings.downloadLibraryAutoVerifyBatch.coerceIn(1, 50))
+                    .toList()
+                if (candidates.isEmpty()) continue
+                runCatching {
+                    runTasks(
+                        candidates,
+                        mode = settings.downloadLibraryVerifyMode,
+                        sampleCount = settings.downloadLibraryVerifySamples,
+                    )
                 }
             }
         }
@@ -447,7 +495,9 @@ class DownloadLibraryManager(
         /// 用户手动要求再校验一次: 不管之前是否校验/转移过, 都重新解码抽样一遍.
         forceVerify: Boolean = false,
         /// 本次任务临时覆盖校验精度, `null` 表示跟设置走.
-        deepVerify: Boolean? = null,
+        mode: VerifyMode? = null,
+        /// 本次任务临时覆盖抽样点数, `null` 表示跟设置走.
+        sampleCountOverride: Int? = null,
     ): DownloadLibraryReport {
         val root = resolveRootDir(settings)
         val media = download.cache.origin
@@ -488,10 +538,10 @@ class DownloadLibraryManager(
                 }
             }
             setStage(download.id, LibraryStage.VERIFYING, 0f)
-            val sourceProbe = linker.probeVideoSampled(
+            val sourceProbe = linker.probeVideoChecked(
                 localFile.filePath, extension, expectedBytes,
-                deep = deepVerify ?: settings.downloadLibraryDeepVerify,
-                sampleCount = settings.downloadLibraryVerifySamples,
+                mode = mode ?: settings.downloadLibraryVerifyMode,
+                sampleCount = sampleCountOverride ?: settings.downloadLibraryVerifySamples,
                 onProgress = { progress -> setStage(download.id, LibraryStage.VERIFYING, progress) },
             )
             if (!sourceProbe.ok) {
@@ -602,10 +652,10 @@ class DownloadLibraryManager(
 
         // 跨分区复制出来的文件再验一次, 防止搬运过程中写坏.
         if (settings.downloadLibraryVerify && sourceIssue == null && result is LibraryLinkResult.Copied) {
-            val probe = linker.probeVideoSampled(
+            val probe = linker.probeVideoChecked(
                 writtenTarget.absolutePath, extension, expectedBytes,
-                deep = deepVerify ?: settings.downloadLibraryDeepVerify,
-                sampleCount = settings.downloadLibraryVerifySamples,
+                mode = mode ?: settings.downloadLibraryVerifyMode,
+                sampleCount = sampleCountOverride ?: settings.downloadLibraryVerifySamples,
             )
             if (!probe.ok) {
                 linker.deleteFile(writtenTarget.absolutePath)
@@ -765,30 +815,44 @@ class DownloadLibraryManager(
         cacheIds: Collection<String>,
         transferOnly: Boolean = false,
         forceVerify: Boolean = false,
-        deepVerify: Boolean? = null,
+        mode: VerifyMode? = null,
+        sampleCount: Int? = null,
     ): Int {
         if (cacheIds.isEmpty()) return 0
         val settings = mediaCacheSettings.flow.first()
         val targets = cacheIds.mapNotNull { id -> downloads.findDownload(id) }
+        val ids = targets.mapTo(HashSet()) { it.id }
+        val effectiveMode = if (transferOnly) null else (mode ?: settings.downloadLibraryVerifyMode)
         _busy.value = true
         var failed = 0
         var done = 0
         val label = when {
             transferOnly -> "正在转移"
-            deepVerify == true -> "正在整片解码校验并转移"
+            effectiveMode == VerifyMode.FULL_DECODE -> "正在整片解码校验并转移"
+            effectiveMode == VerifyMode.FAST_SCAN -> "正在全片扫描校验并转移"
             else -> "正在校验并转移"
         }
-        _bulkProgress.value = LibraryBulkProgress(0, targets.size, label, cacheIds = targets.mapTo(HashSet()) { it.id })
+        fun publish(text: String) {
+            val progress = LibraryBulkProgress(
+                done = done, total = targets.size, label = text,
+                failed = failed, cacheIds = ids, mode = effectiveMode,
+            )
+            _tasks.value = _tasks.value.filterNot { it.cacheIds == ids } + progress
+            _bulkProgress.value = progress
+        }
+        publish("排队中")
         var cancelled = false
         try {
             exportMutex.withLock {
+                publish(label)
                 for (download in targets) {
                     // 用户点了"取消"就不用再跑下一集
                     currentCoroutineContext().ensureActive()
                     val report = runCatching {
                         exportOne(
                             download, settings,
-                            skipVerify = transferOnly, forceVerify = forceVerify, deepVerify = deepVerify,
+                            skipVerify = transferOnly, forceVerify = forceVerify,
+                            mode = effectiveMode, sampleCountOverride = sampleCount,
                         )
                     }
                         .getOrElse {
@@ -798,10 +862,7 @@ class DownloadLibraryManager(
                     if (report.failed > 0 || report.broken > 0) failed++
                     _lastReport.value = _lastReport.value + report
                     done++
-                    _bulkProgress.value = LibraryBulkProgress(
-                        done, targets.size, label, failed = failed,
-                        cacheIds = targets.mapTo(HashSet()) { it.id },
-                    )
+                    publish(label)
                 }
             }
         } catch (e: CancellationException) {
@@ -817,8 +878,10 @@ class DownloadLibraryManager(
                     else -> "校验完成"
                 },
                 failed = failed,
-                cacheIds = targets.mapTo(HashSet()) { it.id },
+                cacheIds = ids,
+                mode = effectiveMode,
             )
+            _tasks.value = _tasks.value.filterNot { it.cacheIds == ids }
             _bulkProgress.value = null
             _busy.value = false
         }

@@ -195,6 +195,7 @@ fun DownloadManagementScreen(
     val libraryBusy by vm.libraryBusy.collectAsStateWithLifecycle()
     val libraryStates by vm.libraryStates.collectAsStateWithLifecycle()
     val libraryBulkProgress by vm.libraryBulkProgress.collectAsStateWithLifecycle()
+    val libraryTasks by vm.libraryTasks.collectAsStateWithLifecycle()
     val libraryLastResult by vm.libraryLastResult.collectAsStateWithLifecycle()
     var showLibraryIssues by remember { mutableStateOf(false) }
     // 删除前询问是否连下载目录里的文件一起删
@@ -245,11 +246,12 @@ fun DownloadManagementScreen(
                     onClickIssues = { showLibraryIssues = true },
                     libraryStates = libraryStates,
                     libraryBulkProgress = libraryBulkProgress,
+                    libraryTasks = libraryTasks,
                     libraryLastResult = libraryLastResult,
-                    onRunLibraryTasks = { ids, transferOnly, forceVerify, deepVerify ->
-                        vm.runLibraryTasks(ids, transferOnly, forceVerify, deepVerify)
+                    onRunLibraryTasks = { ids, transferOnly, forceVerify, mode, samples ->
+                        vm.runLibraryTasks(ids, transferOnly, forceVerify, mode, samples)
                     },
-                    onCancelLibraryTasks = { vm.cancelLibraryTasks() },
+                    onCancelLibraryTasks = { ids -> vm.cancelLibraryTasks(ids) },
                 )
             }
         },

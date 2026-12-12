@@ -53,6 +53,23 @@ interface LibraryFileLinker {
      * 带抽样点数的校验: 快速模式下从"距片尾 N 秒"里随机抽 [sampleCount] 段各解码几秒,
      * 用来抓"中后段某处坏"的情况. 平台不支持抽样时退化为普通 [probeVideo].
      */
+    /**
+     * 按 [mode] 校验. 默认实现退化为"抽样/整片解码", 平台可覆盖以支持不解码的全片扫描.
+     */
+    suspend fun probeVideoChecked(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long,
+        mode: VerifyMode,
+        sampleCount: Int,
+        onProgress: ((Float) -> Unit)? = null,
+    ): VideoProbeResult = probeVideoSampled(
+        path, expectedExtension, expectedBytes,
+        deep = mode == VerifyMode.FULL_DECODE,
+        sampleCount = sampleCount,
+        onProgress = onProgress,
+    )
+
     suspend fun probeVideoSampled(
         path: String,
         expectedExtension: String,

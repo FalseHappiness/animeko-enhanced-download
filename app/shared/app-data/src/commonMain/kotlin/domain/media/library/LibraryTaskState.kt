@@ -54,6 +54,20 @@ data class LibraryEpisodeState(
 }
 
 /**
+ * 校验精度.
+ *
+ * - [SAMPLED] 沿时间轴均匀抽几段解码, 最快
+ * - [FAST_SCAN] 不解码, 只把整个文件按包读一遍再丢弃 (remux 到 /dev/null),
+ *   能看到截断/丢包/坏索引, 速度接近磁盘读取速度
+ * - [FULL_DECODE] 分段整片解码, 最彻底也最慢
+ */
+enum class VerifyMode {
+    SAMPLED,
+    FAST_SCAN,
+    FULL_DECODE,
+}
+
+/**
  * 批量整理 (例如"立即整理全部已完成下载"或按页批量校验/转移) 的总体进度.
  */
 data class LibraryBulkProgress(
@@ -64,6 +78,8 @@ data class LibraryBulkProgress(
     val failed: Int = 0,
     /** 这次任务涉及哪些集. 下载页据此只在本条目显示进度, 不会串到别的番剧顶部. */
     val cacheIds: Set<String> = emptySet(),
+    /** 这次任务用的校验精度, 用于文案. */
+    val mode: VerifyMode? = null,
 ) {
     val percent: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
 

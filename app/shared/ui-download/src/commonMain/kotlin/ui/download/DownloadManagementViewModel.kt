@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import me.him188.ani.app.domain.media.download.DownloadOperations
 import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
 import me.him188.ani.app.domain.media.library.LibraryBulkProgress
+import me.him188.ani.app.domain.media.library.VerifyMode
 import me.him188.ani.app.domain.media.library.LibraryEpisodeState
 import me.him188.ani.app.domain.media.library.DownloadLibraryManager
 import me.him188.ani.app.domain.media.download.MediaDownloadManager
@@ -181,26 +182,41 @@ class DownloadManagementViewModel(
      * @param transferOnly 为 `true` 时跳过校验直接转移 (强制转移)
      * @param deepVerify 本次任务的校验精度: `true` 整片解码, `false` 抽样, `null` 跟设置走
      */
-    private var libraryTaskJob: Job? = null
+    /** 每一批任务一个 Job, 这样 A 番剧在跑时也能给 B 番剧排队, 取消只影响自己那批. */
+    private val libraryTaskJobs = mutableMapOf<Set<String>, Job>()
+
+    /** 正在跑/排队中的批量任务, 每批一条, 按集匹配后显示在对应番剧页. */
+    val libraryTasks: StateFlow<List<LibraryBulkProgress>> =
+        libraryManager?.tasks ?: MutableStateFlow(emptyList())
 
     fun runLibraryTasks(
         ids: Set<String>,
         transferOnly: Boolean = false,
         forceVerify: Boolean = false,
-        deepVerify: Boolean? = null,
+        mode: VerifyMode? = null,
+        sampleCount: Int? = null,
     ) {
         val manager = libraryManager ?: return
         if (ids.isEmpty()) return
-        libraryTaskJob?.cancel()
-        libraryTaskJob = backgroundScope.launch {
-            runCatching { manager.runTasks(ids, transferOnly, forceVerify, deepVerify) }
+        libraryTaskJobs[ids]?.cancel()
+        libraryTaskJobs[ids] = backgroundScope.launch {
+            try {
+                runCatching { manager.runTasks(ids, transferOnly, forceVerify, mode, sampleCount) }
+            } finally {
+                libraryTaskJobs.remove(ids)
+            }
         }
     }
 
-    /** 取消正在跑的批量校验/转移 (整片解码很慢, 用户可能中途不要了). */
-    fun cancelLibraryTasks() {
-        libraryTaskJob?.cancel()
-        libraryTaskJob = null
+    /** 取消这一批校验/转移 (整片解码很慢, 用户可能中途不要了). */
+    fun cancelLibraryTasks(ids: Set<String>? = null) {
+        if (ids == null) {
+            libraryTaskJobs.values.forEach { it.cancel() }
+            libraryTaskJobs.clear()
+            return
+        }
+        libraryTaskJobs[ids]?.cancel()
+        libraryTaskJobs.remove(ids)
     }
 
     /** 某一集在下载库里的路径, 用于复制路径/打开所在文件夹. */

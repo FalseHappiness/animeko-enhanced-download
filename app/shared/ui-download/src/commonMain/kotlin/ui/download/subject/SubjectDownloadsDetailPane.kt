@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
@@ -49,6 +52,7 @@ import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
 import me.him188.ani.app.domain.media.library.LibraryBulkProgress
 import me.him188.ani.app.domain.media.library.LibraryEpisodeState
 import me.him188.ani.app.domain.media.library.LibraryStage
+import me.him188.ani.app.domain.media.library.VerifyMode
 import me.him188.ani.app.ui.download.components.DownloadItem
 import me.him188.ani.app.ui.download.rememberOpenPathOpener
 import me.him188.ani.app.ui.download.components.DownloadSelectionState
@@ -74,13 +78,14 @@ fun SubjectDownloadsDetailPane(
     libraryStates: Map<String, LibraryEpisodeState> = emptyMap(),
     /** 批量任务的总体进度. */
     libraryBulkProgress: LibraryBulkProgress? = null,
-    /** 批量校验/转移 (transferOnly 为 true 时跳过校验直接转移). */
-    /** (ids, transferOnly, forceVerify, deepVerify) */
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)? = null,
+    /** 正在跑/排队中的批量任务, 每批一条. */
+    libraryTasks: List<LibraryBulkProgress> = emptyList(),
+    /** 批量校验/转移: (ids, transferOnly, forceVerify, mode, sampleCount). */
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, VerifyMode?, Int?) -> Unit)? = null,
     /** 上一次批量校验/转移的结果, 跑完后仍显示, 让用户知道有没有成功. */
     libraryLastResult: LibraryBulkProgress? = null,
-    /** 取消正在跑的批量校验/转移. */
-    onCancelLibraryTasks: (() -> Unit)? = null,
+    /** 取消这一批批量校验/转移. */
+    onCancelLibraryTasks: ((Set<String>) -> Unit)? = null,
 ) {
     if (issues.isNotEmpty()) {
         Column(modifier) {
@@ -90,6 +95,7 @@ fun SubjectDownloadsDetailPane(
                     presenter, loadingTitle, selectionState, onPlay, onViewDetail,
                     modifier = Modifier.fillMaxSize(), contentPadding = contentPadding, singlePane = singlePane,
                     libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
+                    libraryTasks = libraryTasks,
                     onRunLibraryTasks = onRunLibraryTasks,
                     libraryLastResult = libraryLastResult,
                     onCancelLibraryTasks = onCancelLibraryTasks,
@@ -102,6 +108,7 @@ fun SubjectDownloadsDetailPane(
         presenter, loadingTitle, selectionState, onPlay, onViewDetail,
         modifier = modifier, contentPadding = contentPadding, singlePane = singlePane,
         libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
+        libraryTasks = libraryTasks,
         onRunLibraryTasks = onRunLibraryTasks,
         libraryLastResult = libraryLastResult,
         onCancelLibraryTasks = onCancelLibraryTasks,
@@ -120,9 +127,10 @@ private fun PaneBody(
     singlePane: Boolean,
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
+    libraryTasks: List<LibraryBulkProgress>,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, VerifyMode?, Int?) -> Unit)?,
     libraryLastResult: LibraryBulkProgress?,
-    onCancelLibraryTasks: (() -> Unit)?,
+    onCancelLibraryTasks: ((Set<String>) -> Unit)?,
 ) {
     if (presenter == null) {
         SubjectDownloadsDetailPaneContent(
@@ -137,6 +145,7 @@ private fun PaneBody(
             singlePane = singlePane,
             libraryStates = libraryStates,
             libraryBulkProgress = libraryBulkProgress,
+            libraryTasks = libraryTasks,
             onRunLibraryTasks = onRunLibraryTasks,
             libraryLastResult = libraryLastResult,
             onCancelLibraryTasks = onCancelLibraryTasks,
@@ -155,6 +164,7 @@ private fun PaneBody(
                 singlePane = singlePane,
                 libraryStates = libraryStates,
                 libraryBulkProgress = libraryBulkProgress,
+                libraryTasks = libraryTasks,
                 onRunLibraryTasks = onRunLibraryTasks,
                 libraryLastResult = libraryLastResult,
                 onCancelLibraryTasks = onCancelLibraryTasks,
@@ -176,9 +186,10 @@ private fun SubjectDownloadsDetailPaneContent(
     singlePane: Boolean,
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
+    libraryTasks: List<LibraryBulkProgress>,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, VerifyMode?, Int?) -> Unit)?,
     libraryLastResult: LibraryBulkProgress?,
-    onCancelLibraryTasks: (() -> Unit)?,
+    onCancelLibraryTasks: ((Set<String>) -> Unit)?,
 ) {
     SubjectDownloadsContent(
         state = state,
@@ -197,9 +208,10 @@ private fun SubjectDownloadsDetailPaneContent(
                 downloads = state.downloads,
                 libraryStates = libraryStates,
                 bulkProgress = libraryBulkProgress,
+                tasks = libraryTasks,
                 onRunLibraryTasks = onRunLibraryTasks,
                 lastResult = libraryLastResult,
-                onCancel = onCancelLibraryTasks,
+                onCancel = onCancelLibraryTasks?.let { cancel -> { cancel(state.downloads.mapTo(HashSet()) { it.id }) } },
                 modifier = Modifier.fillMaxWidth(),
             )
             if (singlePane) {
@@ -269,7 +281,8 @@ private fun SubjectDownloadsLibraryTaskBar(
     downloads: List<DownloadItem>,
     libraryStates: Map<String, LibraryEpisodeState>,
     bulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, Boolean?) -> Unit)?,
+    tasks: List<LibraryBulkProgress>,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean, VerifyMode?, Int?) -> Unit)?,
     lastResult: LibraryBulkProgress?,
     onCancel: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -277,9 +290,11 @@ private fun SubjectDownloadsLibraryTaskBar(
     val finished = downloads.filter { it.isFinished }
     // 进度只属于这次任务涉及的集, 不要把 A 番剧的进度显示到 B 番剧顶部
     val ownIds = downloads.map { it.id }
-    val running = bulkProgress?.takeIf { it.matches(ownIds) }
+    val queued = tasks.firstOrNull { it.matches(ownIds) && it.label == "排队中" }
+    val running = tasks.firstOrNull { it.matches(ownIds) && it.label != "排队中" }
+        ?: bulkProgress?.takeIf { it.matches(ownIds) && it.label != "排队中" }
     val result = lastResult?.takeIf { it.matches(ownIds) }
-    if (finished.isEmpty() && running == null && result == null) return
+    if (finished.isEmpty() && running == null && queued == null && result == null) return
 
     val stages = finished.associate { it.id to (libraryStates[it.id]?.stage ?: LibraryStage.NONE) }
     // 校验按钮: 只要这一页有下载完成的集就出现, 已校验过的也可以再校验一遍
@@ -310,8 +325,16 @@ private fun SubjectDownloadsLibraryTaskBar(
                 }
             }
         }
+        // 前面还有任务在跑: 明确告诉用户是在排队, 而不是进度条卡住不动
+        if (queued != null && running == null) {
+            Text(
+                "排队中: ${queued.total} 集, 等前面那批跑完会自动开始",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         // 跑完之后进度条会消失, 这里留一条结果, 否则用户不知道到底校验了没有、成功了没有
-        if (running == null) {
+        if (running == null && queued == null) {
             result?.let { result ->
                 Text(
                     "${result.label}: ${result.done}/${result.total} 集" +
@@ -351,19 +374,20 @@ private fun SubjectDownloadsLibraryTaskBar(
         )
     }
 
-    dialog?.let { mode ->
-        val candidates = if (mode == LibraryTaskDialogMode.Verify) pendingVerify else pendingTransfer
+    dialog?.let { dialogMode ->
+        val candidates = if (dialogMode == LibraryTaskDialogMode.Verify) pendingVerify else pendingTransfer
         LibraryTaskSelectionDialog(
-            mode = mode,
+            mode = dialogMode,
             candidates = candidates,
             libraryStates = libraryStates,
             onDismiss = { dialog = null },
-            onConfirm = { ids, deepVerify ->
+            onConfirm = { ids, mode, samples ->
                 onRunLibraryTasks?.invoke(
                     ids,
-                    mode == LibraryTaskDialogMode.Transfer,
-                    mode == LibraryTaskDialogMode.Verify,
-                    deepVerify,
+                    dialogMode == LibraryTaskDialogMode.Transfer,
+                    dialogMode == LibraryTaskDialogMode.Verify,
+                    mode,
+                    samples,
                 )
                 dialog = null
             },
@@ -373,17 +397,46 @@ private fun SubjectDownloadsLibraryTaskBar(
 
 private enum class LibraryTaskDialogMode { Verify, Transfer }
 
+/** 一行单选的校验精度选项. */
+@Composable
+private fun VerifyModeOption(
+    selected: Boolean,
+    title: String,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun LibraryTaskSelectionDialog(
     mode: LibraryTaskDialogMode,
     candidates: List<DownloadItem>,
     libraryStates: Map<String, LibraryEpisodeState>,
     onDismiss: () -> Unit,
-    onConfirm: (Set<String>, Boolean?) -> Unit,
+    onConfirm: (Set<String>, VerifyMode?, Int) -> Unit,
 ) {
     val selected = remember(mode, candidates) { mutableStateListOf<String>().apply { addAll(candidates.map { it.id }) } }
-    // 校验精度: 抽样 (快, 默认) 或整片解码 (慢, 但能把片尾的问题也查出来)
-    var deepVerify by remember(mode) { mutableStateOf(false) }
+    // 校验精度: 抽样解码 / 不解码的全片扫描 / 分段整片解码
+    var verifyMode by remember(mode) { mutableStateOf(VerifyMode.SAMPLED) }
+    var samples by remember(mode) { mutableStateOf(5) }
+    var samplesExpanded by remember(mode) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -395,20 +448,50 @@ private fun LibraryTaskSelectionDialog(
                     Text(
                         "校验精度",
                         style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(top = 4.dp),
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = !deepVerify, onClick = { deepVerify = false })
-                        Text("抽样校验 (快)", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.width(8.dp))
-                        RadioButton(selected = deepVerify, onClick = { deepVerify = true })
-                        Text("整片解码 (慢)", style = MaterialTheme.typography.bodyMedium)
+                    VerifyModeOption(
+                        selected = verifyMode == VerifyMode.SAMPLED,
+                        title = "抽样解码 (快)",
+                        description = "沿整条时间轴均匀取几段解码, 几秒出结果",
+                        onClick = { verifyMode = VerifyMode.SAMPLED },
+                    )
+                    VerifyModeOption(
+                        selected = verifyMode == VerifyMode.FAST_SCAN,
+                        title = "全片扫描 (推荐, 不解码)",
+                        description = "把整个文件顺序读一遍再丢弃, 能发现截断/丢包/坏索引, 速度接近磁盘读取",
+                        onClick = { verifyMode = VerifyMode.FAST_SCAN },
+                    )
+                    VerifyModeOption(
+                        selected = verifyMode == VerifyMode.FULL_DECODE,
+                        title = "整片解码 (最慢)",
+                        description = "分 45 秒一段把整集都解一遍, 最彻底, 一集要好几分钟",
+                        onClick = { verifyMode = VerifyMode.FULL_DECODE },
+                    )
+                    if (verifyMode == VerifyMode.SAMPLED) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("抽样点数", style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.weight(1f))
+                            Box {
+                                TextButton(onClick = { samplesExpanded = true }) {
+                                    Text("$samples 段 ▾")
+                                }
+                                DropdownMenu(
+                                    expanded = samplesExpanded,
+                                    onDismissRequest = { samplesExpanded = false },
+                                ) {
+                                    listOf(3, 5, 8, 10, 15, 20).forEach { count ->
+                                        DropdownMenuItem(
+                                            text = { Text("$count 段") },
+                                            onClick = {
+                                                samples = count
+                                                samplesExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Text(
-                        "抽样会在整条时间轴上均匀取几个点; 整片解码会把整集都解一遍, 更彻底但慢很多.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
@@ -460,7 +543,11 @@ private fun LibraryTaskSelectionDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    onConfirm(selected.toSet(), if (mode == LibraryTaskDialogMode.Verify) deepVerify else null)
+                    onConfirm(
+                        selected.toSet(),
+                        if (mode == LibraryTaskDialogMode.Verify) verifyMode else null,
+                        samples,
+                    )
                 },
                 enabled = selected.isNotEmpty(),
             ) {

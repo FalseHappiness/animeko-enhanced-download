@@ -47,6 +47,7 @@ import me.him188.ani.app.data.models.preference.DownloadLibraryNamingMode
 import me.him188.ani.app.data.models.preference.MediaCacheSettings
 import me.him188.ani.app.domain.media.library.DownloadLibraryIssue
 import me.him188.ani.app.domain.media.library.LibraryBulkProgress
+import me.him188.ani.app.domain.media.library.VerifyMode
 import me.him188.ani.app.domain.media.library.DownloadLibraryReport
 import me.him188.ani.app.ui.foundation.rememberAsyncHandler
 import me.him188.ani.app.ui.foundation.widgets.LocalToaster
@@ -193,47 +194,183 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
 
                 HorizontalDividerItem()
 
-                SwitchItem(
-                    checked = settings.downloadLibraryDeepVerify,
-                    onCheckedChange = {
-                        state.mediaCacheSettingsState.update(settings.copy(downloadLibraryDeepVerify = it))
-                    },
-                    title = { Text("整片解码校验（很慢）") },
-                    description = {
-                        Text("默认只解码片尾 40 秒做快速校验, 一集 1~2 秒; 打开这里会整集解码一遍")
-                    },
-                )
-
-                HorizontalDividerItem()
-
-                var samplesExpanded by remember { mutableStateOf(false) }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("随机抽样校验点数", style = MaterialTheme.typography.bodyLarge)
+                // 校验精度: 三档, 每档一行说明, 下拉框放右侧留出空白, 不再挤成一行
+                var modeExpanded by remember { mutableStateOf(false) }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("校验精度", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "沿整片时间轴均匀随机抽样, 每段解码 3 秒; 抽得越多越容易抓到中后段的坏点",
+                            when (settings.downloadLibraryVerifyMode) {
+                                VerifyMode.SAMPLED -> "抽样解码: 沿时间轴取几段解码, 几秒出结果"
+                                VerifyMode.FAST_SCAN -> "全片扫描: 不解码, 顺序读一遍, 速度接近磁盘读取"
+                                VerifyMode.FULL_DECODE -> "整片解码: 分 45 秒一段全部解一遍, 最彻底也最慢"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Box {
-                        TextButton(onClick = { samplesExpanded = true }) {
-                            Text("${settings.downloadLibraryVerifySamples} 段 ▾")
+                        TextButton(onClick = { modeExpanded = true }) {
+                            Text(
+                                when (settings.downloadLibraryVerifyMode) {
+                                    VerifyMode.SAMPLED -> "抽样解码 ▾"
+                                    VerifyMode.FAST_SCAN -> "全片扫描 ▾"
+                                    VerifyMode.FULL_DECODE -> "整片解码 ▾"
+                                },
+                            )
                         }
-                        DropdownMenu(
-                            expanded = samplesExpanded,
-                            onDismissRequest = { samplesExpanded = false },
-                        ) {
-                            listOf(3, 5, 8, 10, 15, 20).forEach { count ->
+                        DropdownMenu(expanded = modeExpanded, onDismissRequest = { modeExpanded = false }) {
+                            listOf(
+                                VerifyMode.SAMPLED to "抽样解码 (快)",
+                                VerifyMode.FAST_SCAN to "全片扫描 (不解码)",
+                                VerifyMode.FULL_DECODE to "整片解码 (最慢)",
+                            ).forEach { (mode, text) ->
                                 DropdownMenuItem(
-                                    text = { Text("$count 段") },
+                                    text = { Text(text) },
                                     onClick = {
                                         state.mediaCacheSettingsState.update(
-                                            settings.copy(downloadLibraryVerifySamples = count),
+                                            settings.copy(downloadLibraryVerifyMode = mode),
                                         )
-                                        samplesExpanded = false
+                                        modeExpanded = false
                                     },
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (settings.downloadLibraryVerifyMode == VerifyMode.SAMPLED) {
+                    HorizontalDividerItem()
+
+                    var samplesExpanded by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("抽样点数", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "每段解码 3 秒, 抽得越多越容易抓到中后段的坏点",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Box {
+                            TextButton(onClick = { samplesExpanded = true }) {
+                                Text("${settings.downloadLibraryVerifySamples} 段 ▾")
+                            }
+                            DropdownMenu(
+                                expanded = samplesExpanded,
+                                onDismissRequest = { samplesExpanded = false },
+                            ) {
+                                listOf(3, 5, 8, 10, 15, 20).forEach { count ->
+                                    DropdownMenuItem(
+                                        text = { Text("$count 段") },
+                                        onClick = {
+                                            state.mediaCacheSettingsState.update(
+                                                settings.copy(downloadLibraryVerifySamples = count),
+                                            )
+                                            samplesExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDividerItem()
+
+                // 后台自动巡检: 每隔一段时间自动抽几集校验
+                SwitchItem(
+                    checked = settings.downloadLibraryAutoVerifyEnabled,
+                    onCheckedChange = {
+                        state.mediaCacheSettingsState.update(
+                            settings.copy(downloadLibraryAutoVerifyEnabled = it),
+                        )
+                    },
+                    title = { Text("后台自动巡检") },
+                    description = {
+                        Text("每过一段时间自动挑几集已下载的做一次校验, 不用手动点; 关闭则完全不跑")
+                    },
+                )
+
+                if (settings.downloadLibraryAutoVerifyEnabled) {
+                    HorizontalDividerItem()
+
+                    var intervalExpanded by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("巡检间隔", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "每隔多久跑一轮",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Box {
+                            TextButton(onClick = { intervalExpanded = true }) {
+                                Text("${settings.downloadLibraryAutoVerifyIntervalMinutes} 分钟 ▾")
+                            }
+                            DropdownMenu(
+                                expanded = intervalExpanded,
+                                onDismissRequest = { intervalExpanded = false },
+                            ) {
+                                listOf(10, 30, 60, 120, 360).forEach { minutes ->
+                                    DropdownMenuItem(
+                                        text = { Text("$minutes 分钟") },
+                                        onClick = {
+                                            state.mediaCacheSettingsState.update(
+                                                settings.copy(downloadLibraryAutoVerifyIntervalMinutes = minutes),
+                                            )
+                                            intervalExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDividerItem()
+
+                    var batchExpanded by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text("每轮校验几集", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "按下载完成时间挑, 已经转移的不重复校验",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Box {
+                            TextButton(onClick = { batchExpanded = true }) {
+                                Text("${settings.downloadLibraryAutoVerifyBatch} 集 ▾")
+                            }
+                            DropdownMenu(
+                                expanded = batchExpanded,
+                                onDismissRequest = { batchExpanded = false },
+                            ) {
+                                listOf(1, 3, 5, 10, 20).forEach { count ->
+                                    DropdownMenuItem(
+                                        text = { Text("$count 集") },
+                                        onClick = {
+                                            state.mediaCacheSettingsState.update(
+                                                settings.copy(downloadLibraryAutoVerifyBatch = count),
+                                            )
+                                            batchExpanded = false
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

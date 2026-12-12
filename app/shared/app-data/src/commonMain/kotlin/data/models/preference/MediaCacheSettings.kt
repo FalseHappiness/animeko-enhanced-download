@@ -10,6 +10,7 @@
 package me.him188.ani.app.data.models.preference
 
 import kotlinx.serialization.Serializable
+import me.him188.ani.app.domain.media.library.VerifyMode
 import kotlinx.serialization.Transient
 
 
@@ -84,6 +85,25 @@ data class MediaCacheSettings(
      * 快速校验时随机抽样的段数 (每段解码 3 秒). 默认 5 段, 覆盖中后段.
      */
     val downloadLibraryVerifySamples: Int = 5,
+
+    /**
+     * 默认校验精度.
+     *
+     * [VerifyMode.SAMPLED] 抽样解码最快; [VerifyMode.FAST_SCAN] 不解码, 只把整个文件读一遍,
+     * 能发现截断/丢包; [VerifyMode.FULL_DECODE] 分段整片解码, 最彻底也最慢.
+     */
+    val downloadLibraryVerifyMode: VerifyMode = VerifyMode.SAMPLED,
+
+    /**
+     * 后台自动巡检: 每隔一段时间抽几集做一次校验, 不用手动点"校验 N 集".
+     */
+    val downloadLibraryAutoVerifyEnabled: Boolean = false,
+
+    /** 自动巡检间隔 (分钟). */
+    val downloadLibraryAutoVerifyIntervalMinutes: Int = 30,
+
+    /** 每次自动巡检校验几集. */
+    val downloadLibraryAutoVerifyBatch: Int = 3,
 
     /**
      * 弹幕缓存策略

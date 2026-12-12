@@ -193,6 +193,29 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         deep: Boolean,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)?,
+    ): VideoProbeResult = probeImpl(
+        path, expectedExtension, expectedBytes,
+        mode = if (deep) VerifyMode.FULL_DECODE else VerifyMode.SAMPLED,
+        sampleCount = sampleCount,
+        onProgress = onProgress,
+    )
+
+    override suspend fun probeVideoChecked(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long,
+        mode: VerifyMode,
+        sampleCount: Int,
+        onProgress: ((Float) -> Unit)?,
+    ): VideoProbeResult = probeImpl(path, expectedExtension, expectedBytes, mode, sampleCount, onProgress)
+
+    private suspend fun probeImpl(
+        path: String,
+        expectedExtension: String,
+        expectedBytes: Long,
+        mode: VerifyMode,
+        sampleCount: Int,
+        onProgress: ((Float) -> Unit)?,
     ): VideoProbeResult = withContext(Dispatchers.IO_) {
         try {
             val file: Path = Paths.get(path)
@@ -237,10 +260,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             if (isTailBlank(file, size)) {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
-            if (deep) {
-                decodeFailure(path, deep, sampleCount, onProgress)?.let { reason ->
-                    return@withContext VideoProbeResult(false, size, reason)
-                }
+            decodeFailure(path, mode, sampleCount, onProgress)?.let { reason ->
+                return@withContext VideoProbeResult(false, size, reason)
             }
             VideoProbeResult(true, size)
         } catch (e: Exception) {
@@ -260,10 +281,12 @@ class JvmLibraryFileLinker : LibraryFileLinker {
      */
     private suspend fun decodeFailure(
         path: String,
-        deep: Boolean,
+        mode: VerifyMode,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)?,
     ): String? = decodeMutex.withLock {
+        val deep = mode == VerifyMode.FULL_DECODE
+        val copyOnly = mode == VerifyMode.FAST_SCAN
         installFfmpegLogHandler()
         val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
         decodeErrorSink = { line ->
@@ -280,9 +303,30 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         val count = sampleCount.coerceIn(1, MAX_VERIFY_SAMPLES)
         // 能读到时长就沿整条时间轴均匀抽样 (每段带一点随机抖动, 每次抽到的位置都不一样);
         // 读不到时长时退化为"距片尾 N 秒"的随机点.
-        val duration = if (deep) null else readDurationSeconds(path)
-        val passes: List<DecodePass> = if (deep) {
-            listOf(DecodePass("整片", emptyList()))
+        val duration = readDurationSeconds(path)
+        val passes: List<DecodePass> = if (copyOnly || deep) {
+            // 整片扫描/整片解码都切成 CHUNK_SECONDS 一段: 这样进度条能一直走, 也能随时取消.
+            // 读不到时长时只能一整段跑完 (会在进度 1/1 前一直停在 0, 属于极少数情况).
+            if (duration != null && duration > CHUNK_SECONDS * 1.5) {
+                buildList {
+                    var start = 0.0
+                    while (start < duration - 1.0) {
+                        val text = formatTimestamp(start)
+                        add(
+                            DecodePass(
+                                label = if (copyOnly) "第 $text 处" else "解码到第 $text 处",
+                                inputArgs = listOf(
+                                    "-ss", formatSeconds(start),
+                                    "-t", formatSeconds(minOf(CHUNK_SECONDS + 2.0, duration - start)),
+                                ),
+                            ),
+                        )
+                        start += CHUNK_SECONDS
+                    }
+                }
+            } else {
+                listOf(DecodePass(if (copyOnly) "整片" else "整片解码", emptyList()))
+            }
         } else {
             buildList {
                 if (duration != null && duration > 10.0) {
@@ -335,33 +379,55 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 passIndex++
                 val inputArgs = if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
                 // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
-                val session = kotlinx.coroutines.withTimeoutOrNull(
-                    if (deep || seekUnsupported) DECODE_TIMEOUT_MILLIS else FAST_DECODE_TIMEOUT_MILLIS,
-                ) {
-                    ffmpegKit.execute(
+                val timeout = when {
+                    copyOnly -> COPY_TIMEOUT_MILLIS
+                    deep || seekUnsupported -> DECODE_TIMEOUT_MILLIS
+                    else -> FAST_DECODE_TIMEOUT_MILLIS
+                }
+                // 不解码的全片扫描: remux 到 /dev/null, 只把每个包读一遍, 速度接近磁盘读取.
+                // mpegts 装不下的编码 (例如 AV1) 会报错, 这时换 matroska 再试一次.
+                val containers = if (copyOnly) listOf("mpegts", "matroska") else listOf("mpegts")
+                var ok = false
+                var exitCode = 0
+                for (container in containers) {
+                    val tail = if (copyOnly) {
+                        listOf("-c", "copy", "-an", "-sn", "-dn", "-f", container, "-y", "/dev/null")
+                    } else {
                         listOf(
-                            "-hide_banner",
-                            "-nostdin",
-                            "-v", "error",
-                            "-err_detect", "explode",
-                        ) + inputArgs + listOf(
-                            "-i", path,
-                            "-map", "0:v:0",
                             "-frames:v", if (deep || seekUnsupported) "100000000" else "900",
                             "-vf", "scale=32:32",
                             "-c:v", "mpeg4",
                             "-threads", "1",
                             "-qscale:v", "31",
                             "-an", "-sn", "-dn",
-                            "-f", "mpegts",
+                            "-f", container,
                             "-y", target,
-                        ),
-                    )
-                } ?: run {
-                    logger.warn { "Decode check timed out for $path" }
-                    null
+                        )
+                    }
+                    val session = kotlinx.coroutines.withTimeoutOrNull(timeout) {
+                        ffmpegKit.execute(
+                            listOf(
+                                "-hide_banner",
+                                "-nostdin",
+                                "-v", "error",
+                                "-err_detect", "explode",
+                            ) + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
+                        )
+                    } ?: run {
+                        logger.warn { "Decode check timed out for $path" }
+                        return@withLock null
+                    }
+                    ok = session.isSuccess
+                    exitCode = session.exitCode
+                    if (ok) break
+                    val text = errors.joinToString(" | ")
+                    val muxUnsupported = text.contains("not supported", ignoreCase = true) ||
+                            text.contains("Could not write header", ignoreCase = true) ||
+                            text.contains("Could not find tag", ignoreCase = true) ||
+                            text.contains("Unsupported codec", ignoreCase = true)
+                    if (!copyOnly || !muxUnsupported || container == containers.last()) break
+                    errors.clear()
                 }
-                if (session == null) return@withLock null
                 val first = errors.firstOrNull()?.take(160)
                 val joined = errors.joinToString(" | ")
                 // 环境/参数不支持导致的失败不能算文件损坏
@@ -377,7 +443,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                     logger.warn { "Decode check unavailable for $path: ${first ?: "no video stream"}" }
                     return@withLock null
                 }
-                if (!session.isSuccess) {
+                if (!ok) {
                     // -sseof 在个别裁剪版里不可用: 记下来, 退化成整片解码, 别把好文件判坏
                     if (inputArgs.any { it.startsWith("-sseof") } &&
                         (joined.contains("sseof", ignoreCase = true) || joined.contains("Invalid", ignoreCase = true))
@@ -387,7 +453,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                     }
                     val reason = first ?: "这一段数据无法解码"
                     val where = if (deep) "整片" else pass.label
-                    return@withLock "$where 解码失败 (ffmpeg 退出码 ${session.exitCode}): $reason"
+                    return@withLock "$where 解码失败 (ffmpeg 退出码 $exitCode): $reason"
                 }
             }
             onProgress?.invoke(1f)
@@ -771,6 +837,12 @@ private val BENIGN_DECODE_ERRORS = listOf(
 
 private const val MIN_VIDEO_BYTES = 1024L * 1024L
 private const val FAST_DECODE_TIMEOUT_MILLIS = 3L * 60 * 1000
+
+/** 不解码的全片扫描: 只读包, 10 分钟足够扫完几 GB. */
+private const val COPY_TIMEOUT_MILLIS = 10L * 60 * 1000
+
+/** 整片解码/扫描时每段覆盖的秒数: 越小进度越细, 但每段 ffmpeg 启动开销越多. */
+private const val CHUNK_SECONDS = 45.0
 
 private val logger = logger<JvmLibraryFileLinker>()
 
