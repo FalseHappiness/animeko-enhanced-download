@@ -100,6 +100,7 @@ fun SubjectDownloadsDetailPane(
         modifier = modifier, contentPadding = contentPadding, singlePane = singlePane,
         libraryStates = libraryStates, libraryBulkProgress = libraryBulkProgress,
         onRunLibraryTasks = onRunLibraryTasks,
+        libraryLastResult = libraryLastResult,
     )
 }
 
@@ -132,6 +133,7 @@ private fun PaneBody(
             libraryStates = libraryStates,
             libraryBulkProgress = libraryBulkProgress,
             onRunLibraryTasks = onRunLibraryTasks,
+            libraryLastResult = libraryLastResult,
         )
     } else {
         SubjectDownloadsHost(presenter) { state, actions, sourceInfo ->
@@ -148,6 +150,7 @@ private fun PaneBody(
                 libraryStates = libraryStates,
                 libraryBulkProgress = libraryBulkProgress,
                 onRunLibraryTasks = onRunLibraryTasks,
+                libraryLastResult = libraryLastResult,
             )
         }
     }
