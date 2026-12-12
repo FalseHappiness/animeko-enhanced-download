@@ -447,6 +447,7 @@ fun DownloadManagementScreen(
                     highlightSelectedGroupKey = if (isSinglePane) null else currentViewingGroupKey,
                     libraryIssues = libraryIssues,
                     libraryBusy = libraryBusy,
+                    libraryBulkProgress = libraryBulkProgress,
                     onClickLibraryIssues = onClickLibraryIssues,
                     onClickGroup = { group ->
                         // 单栏 (手机) 下 scaffold 会以前进导航方式全屏展示详情栏, 并支持返回.
@@ -539,6 +540,7 @@ private fun PaneScope.DownloadGroupCardsList(
     highlightSelectedGroupKey: String?,
     libraryIssues: List<DownloadLibraryIssue>,
     libraryBusy: Boolean,
+    libraryBulkProgress: LibraryBulkProgress?,
     onClickLibraryIssues: () -> Unit,
     onClickGroup: (SubjectDownloadGroup) -> Unit,
     onToggleGroupSelection: (SubjectDownloadGroup) -> Unit,
