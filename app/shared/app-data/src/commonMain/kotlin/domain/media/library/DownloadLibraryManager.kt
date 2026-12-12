@@ -336,13 +336,15 @@ class DownloadLibraryManager(
                 if (lastRun.elapsedNow() < interval) continue
                 lastRun = TimeSource.Monotonic.markNow()
                 val states = _episodeStates.value
-                val candidates = downloads.downloads.value
-                    .asSequence()
-                    .filter { download -> download.cache.state.value == MediaCacheState.COMPLETED }
-                    .filter { states[it.id]?.stage != LibraryStage.TRANSFERRED }
-                    .map { it.id }
-                    .take(settings.downloadLibraryAutoVerifyBatch.coerceIn(1, 50))
-                    .toList()
+                val batchSize = settings.downloadLibraryAutoVerifyBatch.coerceIn(1, 50)
+                val candidates = buildList {
+                    for (download in downloads.downloads.value) {
+                        if (size >= batchSize) break
+                        if (states[download.id]?.stage == LibraryStage.TRANSFERRED) continue
+                        val state = runCatching { download.cache.state.first() }.getOrNull() ?: continue
+                        if (state == MediaCacheState.COMPLETED) add(download.id)
+                    }
+                }
                 if (candidates.isEmpty()) continue
                 runCatching {
                     runTasks(
