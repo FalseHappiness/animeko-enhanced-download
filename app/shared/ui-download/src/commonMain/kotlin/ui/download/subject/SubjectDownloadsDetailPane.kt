@@ -48,6 +48,7 @@ import me.him188.ani.app.domain.media.library.LibraryBulkProgress
 import me.him188.ani.app.domain.media.library.LibraryEpisodeState
 import me.him188.ani.app.domain.media.library.LibraryStage
 import me.him188.ani.app.ui.download.components.DownloadItem
+import me.him188.ani.app.ui.download.rememberOpenPathOpener
 import me.him188.ani.app.ui.download.components.DownloadSelectionState
 import me.him188.ani.app.ui.mediafetch.MediaSourceInfoProvider
 
@@ -72,7 +73,7 @@ fun SubjectDownloadsDetailPane(
     /** 批量任务的总体进度. */
     libraryBulkProgress: LibraryBulkProgress? = null,
     /** 批量校验/转移 (transferOnly 为 true 时跳过校验直接转移). */
-    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)? = null,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)? = null,
     /** 单集"强制转移". */
     onForceTransfer: ((String) -> Unit)? = null,
     /** 单集校验详情. */
@@ -114,7 +115,7 @@ private fun PaneBody(
     singlePane: Boolean,
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)?,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
     onForceTransfer: ((String) -> Unit)?,
     onShowLibraryDetail: ((DownloadItem) -> Unit)?,
 ) {
@@ -170,7 +171,7 @@ private fun SubjectDownloadsDetailPaneContent(
     singlePane: Boolean,
     libraryStates: Map<String, LibraryEpisodeState>,
     libraryBulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)?,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
     onForceTransfer: ((String) -> Unit)?,
     onShowLibraryDetail: ((DownloadItem) -> Unit)?,
 ) {
@@ -187,6 +188,8 @@ private fun SubjectDownloadsDetailPaneContent(
         libraryStates = libraryStates,
         onLibraryDetail = onShowLibraryDetail,
         onForceTransfer = onForceTransfer?.let { force -> { item: DownloadItem -> force(item.id) } },
+        onVerifyEpisode = onRunLibraryTasks?.let { run -> { item: DownloadItem -> run(setOf(item.id), false, true) } },
+        onOpenLibraryPath = rememberOpenPathOpener(),
         header = {
             SubjectDownloadsLibraryTaskBar(
                 downloads = state.downloads,
@@ -260,16 +263,14 @@ private fun SubjectDownloadsLibraryTaskBar(
     downloads: List<DownloadItem>,
     libraryStates: Map<String, LibraryEpisodeState>,
     bulkProgress: LibraryBulkProgress?,
-    onRunLibraryTasks: ((Set<String>, Boolean) -> Unit)?,
+    onRunLibraryTasks: ((Set<String>, Boolean, Boolean) -> Unit)?,
 ) {
     val finished = downloads.filter { it.isFinished }
     if (finished.isEmpty() && bulkProgress == null) return
 
     val stages = finished.associate { it.id to (libraryStates[it.id]?.stage ?: LibraryStage.NONE) }
-    val pendingVerify = finished.filter {
-        val stage = stages[it.id]
-        stage == LibraryStage.NONE || stage == LibraryStage.VERIFY_FAILED || stage == LibraryStage.TRANSFER_FAILED
-    }
+    // 校验按钮: 只要这一页有下载完成的集就出现, 已校验过的也可以再校验一遍
+    val pendingVerify = finished
     val pendingTransfer = finished.filter { stages[it.id] == LibraryStage.VERIFIED }
     val allVerified = finished.isNotEmpty() && finished.all {
         val stage = stages[it.id]
@@ -319,7 +320,11 @@ private fun SubjectDownloadsLibraryTaskBar(
             libraryStates = libraryStates,
             onDismiss = { dialog = null },
             onConfirm = { ids ->
-                onRunLibraryTasks?.invoke(ids, mode == LibraryTaskDialogMode.Transfer)
+                onRunLibraryTasks?.invoke(
+                    ids,
+                    mode == LibraryTaskDialogMode.Transfer,
+                    mode == LibraryTaskDialogMode.Verify,
+                )
                 dialog = null
             },
         )

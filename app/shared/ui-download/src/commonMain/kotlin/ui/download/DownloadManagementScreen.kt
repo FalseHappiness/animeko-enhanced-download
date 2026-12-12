@@ -238,7 +238,9 @@ fun DownloadManagementScreen(
                     onClickIssues = { showLibraryIssues = true },
                     libraryStates = libraryStates,
                     libraryBulkProgress = libraryBulkProgress,
-                    onRunLibraryTasks = { ids, transferOnly -> vm.runLibraryTasks(ids, transferOnly) },
+                    onRunLibraryTasks = { ids, transferOnly, forceVerify ->
+                        vm.runLibraryTasks(ids, transferOnly, forceVerify)
+                    },
                     onForceTransfer = { id -> vm.forceTransferEpisode(id) },
                     onShowLibraryDetail = { showLibraryIssues = true },
                 )
@@ -860,6 +862,14 @@ internal fun DownloadActionDropdown(
     onViewDetail: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     offset: DpOffset = DpOffset.Zero,
+    /** 单集重新校验 (已校验过的也可以再来一次). */
+    onVerify: (() -> Unit)? = null,
+    /** 忽略校验直接转移. */
+    onForceTransfer: (() -> Unit)? = null,
+    /** 这一集在下载库里的路径, 用于复制/打开所在文件夹. */
+    libraryPath: String? = null,
+    onCopyPath: ((String) -> Unit)? = null,
+    onOpenPath: ((String) -> Unit)? = null,
 ) {
     val toaster = LocalToaster.current
     val resumeDownloadText = stringResource(Lang.cache_episode_resume_download)
@@ -928,6 +938,52 @@ internal fun DownloadActionDropdown(
                     onDismiss()
                 },
             )
+        }
+
+        if (episode.isFinished) {
+            onVerify?.let {
+                DropdownMenuItem(
+                    text = { Text("重新校验这一集") },
+                    leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                    onClick = {
+                        it()
+                        onDismiss()
+                    },
+                )
+            }
+            onForceTransfer?.let {
+                DropdownMenuItem(
+                    text = { Text("强制转移 (不校验)") },
+                    leadingIcon = { Icon(Icons.Rounded.ArrowForward, null) },
+                    onClick = {
+                        it()
+                        onDismiss()
+                    },
+                )
+            }
+            if (libraryPath != null) {
+                onCopyPath?.let { copy ->
+                    DropdownMenuItem(
+                        text = { Text("复制下载路径") },
+                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                        onClick = {
+                            copy(libraryPath)
+                            toaster.toast("已复制路径")
+                            onDismiss()
+                        },
+                    )
+                }
+                onOpenPath?.let { open ->
+                    DropdownMenuItem(
+                        text = { Text("用其它应用打开所在文件夹") },
+                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null) },
+                        onClick = {
+                            if (!open(libraryPath)) toaster.toast("没有找到可以打开该路径的应用")
+                            onDismiss()
+                        },
+                    )
+                }
+            }
         }
 
         DropdownMenuItem(

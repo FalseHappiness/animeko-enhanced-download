@@ -93,6 +93,9 @@ fun SubjectDownloadsContent(
     libraryStates: Map<String, LibraryEpisodeState> = emptyMap(),
     onLibraryDetail: ((DownloadItem) -> Unit)? = null,
     onForceTransfer: ((DownloadItem) -> Unit)? = null,
+    onVerifyEpisode: ((DownloadItem) -> Unit)? = null,
+    onCopyPath: ((String) -> Unit)? = null,
+    onOpenLibraryPath: ((String) -> Unit)? = null,
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(480.dp),
@@ -154,6 +157,9 @@ fun SubjectDownloadsContent(
                         libraryState = libraryStates[download.id],
                         onVerifyDetail = onLibraryDetail?.let { detail -> { detail(download) } },
                         onForceTransfer = onForceTransfer?.let { force -> { force(download) } },
+                        onVerify = onVerifyEpisode?.let { verify -> { verify(download) } },
+                        onCopyPath = onCopyPath,
+                        onOpenLibraryPath = onOpenLibraryPath,
                     )
                 }
             }

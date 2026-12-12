@@ -11,6 +11,7 @@ package me.him188.ani.app.ui.download.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -98,6 +102,12 @@ fun DownloadRow(
     onVerifyDetail: (() -> Unit)? = null,
     /** 用户确认能播时, 忽略校验直接转移. */
     onForceTransfer: (() -> Unit)? = null,
+    /** 单集重新校验 (含已校验过的). */
+    onVerify: (() -> Unit)? = null,
+    /** 复制这一集的本地路径. */
+    onCopyPath: ((String) -> Unit)? = null,
+    /** 用其它应用打开这一集所在文件夹. */
+    onOpenLibraryPath: ((String) -> Unit)? = null,
     showSubjectTitle: Boolean = false,
     // 设计稿: 手机上行通栏无圆角 (选中高亮铺满全宽), 宽屏详情栏内为圆角.
     shape: Shape = MaterialTheme.shapes.medium,
@@ -208,6 +218,11 @@ fun DownloadRow(
                                     }
                                 },
                                 onDelete = { showConfirmDelete = true },
+                                onVerify = onVerify,
+                                onForceTransfer = onForceTransfer,
+                                libraryPath = libraryState?.targetPath,
+                                onCopyPath = onCopyPath,
+                                onOpenPath = onOpenLibraryPath,
                             )
                         }
                     }
@@ -252,6 +267,8 @@ fun DownloadRow(
                     state = libraryState,
                     onVerifyDetail = onVerifyDetail,
                     onForceTransfer = onForceTransfer,
+                    onCopyPath = onCopyPath,
+                    onOpenPath = onOpenLibraryPath,
                 )
             }
         }
@@ -266,7 +283,11 @@ private fun LibraryStageRow(
     state: LibraryEpisodeState,
     onVerifyDetail: (() -> Unit)?,
     onForceTransfer: (() -> Unit)?,
+    onCopyPath: ((String) -> Unit)?,
+    onOpenPath: ((String) -> Unit)?,
 ) {
+    var showPathMenu by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val failed = state.stage == LibraryStage.VERIFY_FAILED || state.stage == LibraryStage.TRANSFER_FAILED
     val label = when (state.stage) {
         LibraryStage.VERIFYING -> "校验中 ${(state.progress * 100).toInt()}%"
@@ -306,6 +327,38 @@ private fun LibraryStageRow(
         }
         if (state.stage == LibraryStage.VERIFY_FAILED) {
             onForceTransfer?.let { TextButton(onClick = it) { Text("强制转移", style = MaterialTheme.typography.labelMedium) } }
+        }
+    }
+
+    // 本地路径: 点一下可以复制, 或用 MT 管理器/系统文件管理器打开所在文件夹
+    val path = state.targetPath
+    if (path != null) {
+        Box {
+            Text(
+                "本地路径: $path",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().clickable { showPathMenu = true },
+            )
+            DropdownMenu(expanded = showPathMenu, onDismissRequest = { showPathMenu = false }) {
+                DropdownMenuItem(
+                    text = { Text("复制路径") },
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(path))
+                        onCopyPath?.invoke(path)
+                        showPathMenu = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("用其它应用打开所在文件夹") },
+                    onClick = {
+                        onOpenPath?.invoke(path)
+                        showPathMenu = false
+                    },
+                )
+            }
         }
     }
 }

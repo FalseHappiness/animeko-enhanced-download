@@ -171,10 +171,13 @@ class DownloadManagementViewModel(
     /**
      * @param transferOnly 为 `true` 时跳过校验直接转移 (强制转移)
      */
-    fun runLibraryTasks(ids: Set<String>, transferOnly: Boolean = false) {
+    fun runLibraryTasks(ids: Set<String>, transferOnly: Boolean = false, forceVerify: Boolean = false) {
         if (ids.isEmpty() || libraryManager == null) return
-        backgroundScope.launch { runCatching { libraryManager.runTasks(ids, transferOnly) } }
+        backgroundScope.launch { runCatching { libraryManager.runTasks(ids, transferOnly, forceVerify) } }
     }
+
+    /** 某一集在下载库里的路径, 用于复制路径/打开所在文件夹. */
+    suspend fun libraryPathOf(id: String): String? = libraryManager?.libraryPathOf(id)
 
     fun forceTransferEpisode(id: String) = runLibraryTasks(setOf(id), transferOnly = true)
 

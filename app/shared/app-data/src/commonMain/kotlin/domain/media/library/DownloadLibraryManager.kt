@@ -413,6 +413,8 @@ class DownloadLibraryManager(
         download: MediaDownload,
         settings: MediaCacheSettings,
         skipVerify: Boolean = false,
+        /// 用户手动要求再校验一次: 不管之前是否校验/转移过, 都重新解码抽样一遍.
+        forceVerify: Boolean = false,
     ): DownloadLibraryReport {
         val root = resolveRootDir(settings)
         val media = download.cache.origin
@@ -444,6 +446,14 @@ class DownloadLibraryManager(
         // 这样"按原来源重试"还能复用; 用户想强行留着也可以选"强制转移".
         var sourceIssue: DownloadLibraryIssue? = null
         if (settings.downloadLibraryVerify && !skipVerify) {
+            if (!forceVerify) {
+                // 已经转移过的集不必重来 (用户想再校验一次时走 forceVerify)
+                val existing = DownloadLibraryLocations.pathFor(download.id)
+                if (existing != null && java.nio.file.Files.exists(java.nio.file.Paths.get(existing))) {
+                    setStage(download.id, LibraryStage.TRANSFERRED, 1f, targetPath = existing)
+                    return DownloadLibraryReport(skipped = 1, rootDir = root)
+                }
+            }
             setStage(download.id, LibraryStage.VERIFYING, 0f)
             val sourceProbe = linker.probeVideoSampled(
                 localFile.filePath, extension, expectedBytes,
@@ -674,6 +684,17 @@ class DownloadLibraryManager(
     }
 
     /**
+     * 这一集在下载库里的文件路径, 没转移过返回 `null`. 供 UI 复制路径/打开所在文件夹.
+     */
+    suspend fun libraryPathOf(cacheId: String): String? {
+        DownloadLibraryLocations.pathFor(cacheId)?.takeIf { java.nio.file.Files.exists(java.nio.file.Paths.get(it)) }
+            ?.let { return it }
+        val download = downloads.findDownload(cacheId) ?: return null
+        val settings = mediaCacheSettings.flow.first()
+        return locateExistingLibraryFile(download, settings)
+    }
+
+    /**
      * 忽略校验, 直接把这一集搬进下载库 (用户确认"文件我看着能播"时用).
      */
     suspend fun forceTransfer(cacheId: String): Boolean {
@@ -691,7 +712,11 @@ class DownloadLibraryManager(
      * 对指定集批量执行"校验 -> 转移" ([transferOnly] 为 `true` 时跳过校验直接转移, 用于强制转移).
      * 下载页顶部的"校验"/"转移"按钮和整理全部都走这里, 过程中通过 [bulkProgress] 报告进度.
      */
-    suspend fun runTasks(cacheIds: Collection<String>, transferOnly: Boolean = false): Int {
+    suspend fun runTasks(
+        cacheIds: Collection<String>,
+        transferOnly: Boolean = false,
+        forceVerify: Boolean = false,
+    ): Int {
         if (cacheIds.isEmpty()) return 0
         val settings = mediaCacheSettings.flow.first()
         val targets = cacheIds.mapNotNull { id -> downloads.findDownload(id) }
@@ -703,7 +728,9 @@ class DownloadLibraryManager(
         try {
             exportMutex.withLock {
                 for (download in targets) {
-                    val report = runCatching { exportOne(download, settings, skipVerify = transferOnly) }
+                    val report = runCatching {
+                        exportOne(download, settings, skipVerify = transferOnly, forceVerify = forceVerify)
+                    }
                         .getOrElse {
                             failed++
                             DownloadLibraryReport(failed = 1, rootDir = resolveRootDir(settings))
