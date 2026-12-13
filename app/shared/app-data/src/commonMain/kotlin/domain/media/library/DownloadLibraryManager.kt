@@ -841,29 +841,55 @@ class DownloadLibraryManager(
             _tasks.value = _tasks.value.filterNot { it.cacheIds == ids } + progress
             _bulkProgress.value = progress
         }
+        // 一集要校验几十秒, 顶部进度条只看"完成了几集"就会一直停在 0;
+        // 这里把当前这一集的进度也并进去, 让总进度随单集进度一起走.
+        fun publishCurrent(progress: Float) {
+            val updated = _tasks.value.map {
+                if (it.cacheIds == ids) it.copy(current = progress.coerceIn(0f, 1f)) else it
+            }
+            _tasks.value = updated
+            updated.firstOrNull { it.cacheIds == ids }?.let { _bulkProgress.value = it }
+        }
         publish("排队中")
         var cancelled = false
         try {
             exportMutex.withLock {
                 publish(label)
-                for (download in targets) {
-                    // 用户点了"取消"就不用再跑下一集
-                    currentCoroutineContext().ensureActive()
-                    val report = runCatching {
-                        exportOne(
-                            download, settings,
-                            skipVerify = transferOnly, forceVerify = forceVerify,
-                            mode = effectiveMode, sampleCountOverride = sampleCount,
-                        )
-                    }
-                        .getOrElse {
-                            failed++
-                            DownloadLibraryReport(failed = 1, rootDir = resolveRootDir(settings))
+                kotlinx.coroutines.coroutineScope {
+                    var currentId: String? = null
+                    val watcher = kotlinx.coroutines.launch {
+                        while (true) {
+                            kotlinx.coroutines.delay(400)
+                            val id = currentId ?: continue
+                            val state = _episodeStates.value[id] ?: continue
+                            if (state.isBusy) publishCurrent(state.progress)
                         }
-                    if (report.failed > 0 || report.broken > 0) failed++
-                    _lastReport.value = _lastReport.value + report
-                    done++
-                    publish(label)
+                    }
+                    try {
+                        for (download in targets) {
+                            // 用户点了"取消"就不用再跑下一集
+                            currentCoroutineContext().ensureActive()
+                            currentId = download.id
+                            val report = runCatching {
+                                exportOne(
+                                    download, settings,
+                                    skipVerify = transferOnly, forceVerify = forceVerify,
+                                    mode = effectiveMode, sampleCountOverride = sampleCount,
+                                )
+                            }
+                                .getOrElse {
+                                    failed++
+                                    DownloadLibraryReport(failed = 1, rootDir = resolveRootDir(settings))
+                                }
+                            if (report.failed > 0 || report.broken > 0) failed++
+                            _lastReport.value = _lastReport.value + report
+                            done++
+                            currentId = null
+                            publish(label)
+                        }
+                    } finally {
+                        watcher.cancel()
+                    }
                 }
             }
         } catch (e: CancellationException) {

@@ -10,7 +10,10 @@
 package me.him188.ani.app.domain.media.library
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -294,73 +297,10 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 if (errors.size < MAX_DECODE_ERRORS) errors.add(line)
             }
         }
-        // 应用内置的 ffmpeg 是裁剪版: 没有 null 输出格式 (muxer), 只有 mp4/matroska/mpegts.
-        // 所以这里解码后缩到 32x32 再编码成 mpeg4 写进临时 mpegts, 只为逼 ffmpeg 真正解一遍帧,
-        // 产物极小且随后删除. -threads 1 让编码器不再抱怨切片数量.
-        //
-        // 快速模式不再只看片尾: 从"距片尾 N 秒"的候选点里随机抽若干段, 每段解码 3 秒.
-        // 播放在中后段卡住/花屏时, 真正的坏点可能离片尾好几分钟, 只看片尾会漏.
         val count = sampleCount.coerceIn(1, MAX_VERIFY_SAMPLES)
-        // 能读到时长就沿整条时间轴均匀抽样 (每段带一点随机抖动, 每次抽到的位置都不一样);
-        // 读不到时长时退化为"距片尾 N 秒"的随机点.
         val duration = readDurationSeconds(path)
-        val passes: List<DecodePass> = if (copyOnly || deep) {
-            // 整片扫描/整片解码都切成 CHUNK_SECONDS 一段: 这样进度条能一直走, 也能随时取消.
-            // 读不到时长时只能一整段跑完 (会在进度 1/1 前一直停在 0, 属于极少数情况).
-            if (duration != null && duration > CHUNK_SECONDS * 1.5) {
-                buildList {
-                    var start = 0.0
-                    while (start < duration - 1.0) {
-                        val text = formatTimestamp(start)
-                        add(
-                            DecodePass(
-                                label = if (copyOnly) "第 $text 处" else "解码到第 $text 处",
-                                inputArgs = listOf(
-                                    "-ss", formatSeconds(start),
-                                    "-t", formatSeconds(minOf(CHUNK_SECONDS + 2.0, duration - start)),
-                                ),
-                            ),
-                        )
-                        start += CHUNK_SECONDS
-                    }
-                }
-            } else {
-                listOf(DecodePass(if (copyOnly) "整片" else "整片解码", emptyList()))
-            }
-        } else {
-            buildList {
-                if (duration != null && duration > 10.0) {
-                    for (index in 0 until count) {
-                        val slot = duration / count
-                        val jitter = 0.15 + Random.nextDouble() * 0.7
-                        val position = slot * index + slot * jitter
-                        val text = formatTimestamp(position)
-                        add(
-                            DecodePass(
-                                label = "第 $text 处",
-                                inputArgs = listOf("-ss", formatSeconds(position), "-t", "3"),
-                            ),
-                        )
-                    }
-                } else {
-                    add(DecodePass("开头", listOf("-ss", "2", "-t", "3")))
-                    val picked = SAMPLE_OFFSETS_SECONDS
-                        .shuffled(Random)
-                        .take((count - 1).coerceAtLeast(1))
-                        .sorted()
-                    for (seconds in picked) {
-                        add(
-                            DecodePass(
-                                label = "距片尾约 $seconds 秒",
-                                inputArgs = listOf("-sseof", "-$seconds", "-t", "3"),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-        val totalPasses = passes.size
-        var passIndex = 0
+        val passes = buildDecodePasses(duration, count, deep = deep, copyOnly = copyOnly)
+        val totalPasses = passes.size.coerceAtLeast(1)
         var temp: java.nio.file.Path? = null
         var seekUnsupported = false
         try {
@@ -371,93 +311,127 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 null
             }
             val target = temp?.toString() ?: "-"
-            for (pass in passes) {
-                // 整片解码可能跑几分钟, 每段之前检查一次取消, 用户点了"取消"能及时停下
-                currentCoroutineContext().ensureActive()
-                errors.clear()
-                onProgress?.invoke(passIndex.toFloat() / totalPasses.coerceAtLeast(1))
-                passIndex++
-                val inputArgs = if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
-                // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
-                val timeout = when {
-                    copyOnly -> COPY_TIMEOUT_MILLIS
-                    deep || seekUnsupported -> DECODE_TIMEOUT_MILLIS
-                    else -> FAST_DECODE_TIMEOUT_MILLIS
-                }
-                // 不解码的全片扫描: remux 到 /dev/null, 只把每个包读一遍, 速度接近磁盘读取.
-                // mpegts 装不下的编码 (例如 AV1) 会报错, 这时换 matroska 再试一次.
-                val containers = if (copyOnly) listOf("mpegts", "matroska") else listOf("mpegts")
-                var ok = false
-                var exitCode = 0
-                for (container in containers) {
-                    val tail = if (copyOnly) {
-                        listOf("-c", "copy", "-an", "-sn", "-dn", "-f", container, "-y", "/dev/null")
-                    } else {
-                        listOf(
-                            "-frames:v", if (deep || seekUnsupported) "100000000" else "900",
-                            "-vf", "scale=32:32",
-                            "-c:v", "mpeg4",
-                            "-threads", "1",
-                            "-qscale:v", "31",
-                            "-an", "-sn", "-dn",
-                            "-f", container,
-                            "-y", target,
-                        )
+            onProgress?.invoke(0f)
+            var failure: String? = null
+            // 无法判定 (超时/当前 ffmpeg 不支持某参数/没有视频轨) 时按"通过"处理, 不能误判好文件
+            var giveUp = false
+            var completed = 0
+            var passStartedAt = System.nanoTime()
+            var passEstimateNanos = 1_500_000_000L
+            coroutineScope {
+                // 一段 ffmpeg 可能要跑十几秒到几分钟, 期间引擎不会给我们任何回调,
+                // 于是进度条会一动不动. 这里按"上一段的实测耗时"估算当前段走了多少, 持续上报,
+                // 这样进度条始终在动, 也能让用户看见"确实在干活".
+                val ticker = launch {
+                    while (true) {
+                        delay(PROGRESS_TICK_MILLIS)
+                        val elapsed = System.nanoTime() - passStartedAt
+                        val expect = passEstimateNanos.coerceAtLeast(400_000_000L)
+                        // 估到 0.9 就停住, 真正完成由下面那段推进
+                        val within = (elapsed.toDouble() / (expect * 2.0)).coerceIn(0.0, 0.9)
+                        val overall = ((completed + within) / totalPasses).toFloat()
+                        onProgress?.invoke(overall.coerceIn(0f, 0.99f))
                     }
-                    val session = kotlinx.coroutines.withTimeoutOrNull(timeout) {
-                        ffmpegKit.execute(
-                            listOf(
-                                "-hide_banner",
-                                "-nostdin",
-                                "-v", "error",
-                                "-err_detect", "explode",
-                            ) + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
-                        )
-                    } ?: run {
-                        logger.warn { "Decode check timed out for $path" }
-                        return@withLock null
-                    }
-                    ok = session.isSuccess
-                    exitCode = session.exitCode
-                    if (ok) break
-                    val text = errors.joinToString(" | ")
-                    val muxUnsupported = text.contains("not supported", ignoreCase = true) ||
-                            text.contains("Could not write header", ignoreCase = true) ||
-                            text.contains("Could not find tag", ignoreCase = true) ||
-                            text.contains("Unsupported codec", ignoreCase = true)
-                    if (!copyOnly || !muxUnsupported || container == containers.last()) break
-                    errors.clear()
                 }
-                val first = errors.firstOrNull()?.take(160)
-                val joined = errors.joinToString(" | ")
-                // 环境/参数不支持导致的失败不能算文件损坏
-                val unavailable = joined.contains("Requested output format", ignoreCase = true) ||
-                        joined.contains("Unknown encoder", ignoreCase = true) ||
-                        joined.contains("Encoder not found", ignoreCase = true) ||
-                        joined.contains("matches no streams", ignoreCase = true) ||
-                        joined.contains("does not contain any stream", ignoreCase = true) ||
-                        joined.contains("Option sseof not found", ignoreCase = true) ||
-                        joined.contains("Option ss not found", ignoreCase = true) ||
-                        joined.contains("Unrecognized option", ignoreCase = true)
-                if (unavailable) {
-                    logger.warn { "Decode check unavailable for $path: ${first ?: "no video stream"}" }
-                    return@withLock null
-                }
-                if (!ok) {
-                    // -sseof 在个别裁剪版里不可用: 记下来, 退化成整片解码, 别把好文件判坏
-                    if (inputArgs.any { it.startsWith("-sseof") } &&
-                        (joined.contains("sseof", ignoreCase = true) || joined.contains("Invalid", ignoreCase = true))
-                    ) {
-                        seekUnsupported = true
-                        continue
+                try {
+                    outer@ for (pass in passes) {
+                        // 整片解码可能跑很久, 每段之前检查一次取消, 用户点了"取消"能及时停下
+                        currentCoroutineContext().ensureActive()
+                        errors.clear()
+                        passStartedAt = System.nanoTime()
+                        val inputArgs =
+                            if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
+                        // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
+                        val timeout = when {
+                            copyOnly -> COPY_TIMEOUT_MILLIS
+                            deep || seekUnsupported -> DECODE_TIMEOUT_MILLIS
+                            else -> SAMPLE_TIMEOUT_MILLIS
+                        }
+                        // 不解码的全片扫描: remux 到 /dev/null, 只把每个包读一遍, 速度接近磁盘读取.
+                        // mpegts 装不下的编码 (例如 AV1) 会报错, 这时换 matroska 再试一次.
+                        val containers = if (copyOnly) listOf("mpegts", "matroska") else listOf("mpegts")
+                        var ok = false
+                        var exitCode = 0
+                        for (container in containers) {
+                            val tail = if (copyOnly) {
+                                listOf("-c", "copy", "-an", "-sn", "-dn", "-f", container, "-y", "/dev/null")
+                            } else {
+                                listOf(
+                                    "-frames:v", if (deep || seekUnsupported) "100000000" else "900",
+                                    "-vf", "scale=32:32",
+                                    "-c:v", "mpeg4",
+                                    "-threads", "1",
+                                    "-qscale:v", "31",
+                                    "-an", "-sn", "-dn",
+                                    "-f", container,
+                                    "-y", target,
+                                )
+                            }
+                            val session = kotlinx.coroutines.withTimeoutOrNull(timeout) {
+                                ffmpegKit.execute(
+                                    listOf(
+                                        "-hide_banner",
+                                        "-nostdin",
+                                        "-v", "error",
+                                        "-err_detect", "explode",
+                                    ) + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
+                                )
+                            }
+                            if (session == null) {
+                                logger.warn { "Decode check timed out for $path" }
+                                giveUp = true
+                                break@outer
+                            }
+                            ok = session.isSuccess
+                            exitCode = session.exitCode
+                            if (ok) break
+                            val text = errors.joinToString(" | ")
+                            val muxUnsupported = text.contains("not supported", ignoreCase = true) ||
+                                    text.contains("Could not write header", ignoreCase = true) ||
+                                    text.contains("Could not find tag", ignoreCase = true) ||
+                                    text.contains("Unsupported codec", ignoreCase = true)
+                            if (!copyOnly || !muxUnsupported || container == containers.last()) break
+                            errors.clear()
+                        }
+                        val first = errors.firstOrNull()?.take(160)
+                        val joined = errors.joinToString(" | ")
+                        // 环境/参数不支持导致的失败不能算文件损坏
+                        val unavailable = joined.contains("Requested output format", ignoreCase = true) ||
+                                joined.contains("Unknown encoder", ignoreCase = true) ||
+                                joined.contains("Encoder not found", ignoreCase = true) ||
+                                joined.contains("matches no streams", ignoreCase = true) ||
+                                joined.contains("does not contain any stream", ignoreCase = true) ||
+                                joined.contains("Option sseof not found", ignoreCase = true) ||
+                                joined.contains("Option ss not found", ignoreCase = true) ||
+                                joined.contains("Unrecognized option", ignoreCase = true)
+                        if (unavailable) {
+                            logger.warn { "Decode check unavailable for $path: ${first ?: "no video stream"}" }
+                            giveUp = true
+                            break@outer
+                        }
+                        if (!ok) {
+                            // -sseof 在个别裁剪版里不可用: 记下来, 退化成整片解码, 别把好文件判坏
+                            if (inputArgs.any { it.startsWith("-sseof") } &&
+                                (joined.contains("sseof", ignoreCase = true) || joined.contains("Invalid", ignoreCase = true))
+                            ) {
+                                seekUnsupported = true
+                                continue@outer
+                            }
+                            val reason = first ?: "这一段数据无法解码"
+                            val where = if (deep) "整片" else pass.label
+                            failure = "$where 解码失败 (ffmpeg 退出码 $exitCode): $reason"
+                            break@outer
+                        }
+                        completed++
+                        passEstimateNanos = (System.nanoTime() - passStartedAt).coerceAtLeast(150_000_000L)
+                        onProgress?.invoke((completed.toFloat() / totalPasses).coerceIn(0f, 0.99f))
                     }
-                    val reason = first ?: "这一段数据无法解码"
-                    val where = if (deep) "整片" else pass.label
-                    return@withLock "$where 解码失败 (ffmpeg 退出码 $exitCode): $reason"
+                } finally {
+                    ticker.cancel()
                 }
             }
             onProgress?.invoke(1f)
-            return@withLock null
+            if (giveUp) null else failure
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -471,11 +445,196 @@ class JvmLibraryFileLinker : LibraryFileLinker {
     }
 
     /**
+     * 把一次校验拆成若干"段": 每段一次 ffmpeg, 段与段之间能报进度、能取消.
+     *
+     * - 全片扫描/整片解码: 沿时间轴每 [CHUNK_SECONDS] 秒一段
+     * - 抽样: 沿时间轴均匀取 [count] 个点, 每点解码 3 秒
+     * - 读不到时长 (少数老容器): 抽样退化为"开头 + 距片尾 N 秒", 整片退化为一段
+     */
+    private fun buildDecodePasses(
+        duration: Double?,
+        count: Int,
+        deep: Boolean,
+        copyOnly: Boolean,
+    ): List<DecodePass> {
+        if (copyOnly || deep) {
+            if (duration != null && duration > CHUNK_SECONDS * 1.5) {
+                return buildList {
+                    var start = 0.0
+                    while (start < duration - 1.0) {
+                        val text = formatTimestamp(start)
+                        add(
+                            DecodePass(
+                                label = if (copyOnly) "第 $text 处" else "解码到第 $text 处",
+                                inputArgs = listOf(
+                                    "-ss", formatSeconds(start),
+                                    "-t", formatSeconds(minOf(CHUNK_SECONDS + 2.0, duration - start)),
+                                ),
+                            ),
+                        )
+                        start += CHUNK_SECONDS
+                        if (size >= MAX_PASSES) return@buildList
+                    }
+                }
+            }
+            return listOf(DecodePass(if (copyOnly) "整片" else "整片解码", emptyList()))
+        }
+        return buildList {
+            if (duration != null && duration > 10.0) {
+                for (index in 0 until count) {
+                    val slot = duration / count
+                    val jitter = 0.15 + Random.nextDouble() * 0.7
+                    val position = (slot * index + slot * jitter).coerceIn(0.0, duration - 3.0)
+                    val text = formatTimestamp(position)
+                    add(
+                        DecodePass(
+                            label = "第 $text 处 (${index + 1}/$count)",
+                            inputArgs = listOf("-ss", formatSeconds(position), "-t", "3"),
+                        ),
+                    )
+                }
+            } else {
+                add(DecodePass("开头", listOf("-ss", "2", "-t", "3")))
+                val picked = SAMPLE_OFFSETS_SECONDS
+                    .shuffled(Random)
+                    .take((count - 1).coerceAtLeast(1))
+                    .sorted()
+                for (seconds in picked) {
+                    add(
+                        DecodePass(
+                            label = "距片尾约 $seconds 秒",
+                            inputArgs = listOf("-sseof", "-$seconds", "-t", "3"),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * 读取视频时长 (秒). 只处理 MP4/MOV (moov/mvhd), 读不到返回 `null`, 由调用方退化处理.
      *
      * 有了时长才能沿整条时间轴均匀抽样; 抽样点落在"某处数据坏"的位置才抓得到.
      */
-    private fun readDurationSeconds(path: String): Double? = try {
+    private fun readDurationSeconds(path: String): Double? =
+        readIsoBmffDurationSeconds(path) ?: readMatroskaDurationSeconds(path)
+
+    /**
+     * MKV/WebM: 在文件头附近找 `Segment > Info`, 读 `TimecodeScale` 与 `Duration`.
+     *
+     * 有了时长, 抽样点才能沿整条时间轴铺开 (否则只能抽片尾几处), 整片校验才能按段切分.
+     */
+    private fun readMatroskaDurationSeconds(path: String): Double? {
+        return try {
+        java.io.RandomAccessFile(path, "r").use { raf ->
+            val readSize = minOf(raf.length(), 8L * 1024 * 1024).toInt()
+            if (readSize <= 16) return null
+            val buffer = ByteArray(readSize)
+            raf.seek(0)
+            raf.readFully(buffer)
+            var position = 0
+            var timecodeScale = 1_000_000L
+            var duration: Double? = null
+            // 顺序扫描顶层 EBML 元素, 遇到 Info 就解出 TimecodeScale / Duration
+            while (position + 4 < buffer.size) {
+                val idLength = vintLength(buffer, position) ?: break
+                val id = readRawId(buffer, position, idLength)
+                val sizeLength = vintLength(buffer, position + idLength) ?: break
+                val size = readVintValue(buffer, position + idLength, sizeLength)
+                val bodyStart = position + idLength + sizeLength
+                val idText = id.toInt()
+                if (idText == EBML_ID_SEGMENT) {
+                    position = bodyStart
+                    continue
+                }
+                if (idText == EBML_ID_INFO) {
+                    var inner = bodyStart
+                    val innerEnd = if (size > 0) minOf(bodyStart + size.toInt(), buffer.size) else buffer.size
+                    while (inner + 4 < innerEnd) {
+                        val innerIdLength = vintLength(buffer, inner) ?: break
+                        val innerId = readRawId(buffer, inner, innerIdLength).toInt()
+                        val innerSizeLength = vintLength(buffer, inner + innerIdLength) ?: break
+                        val innerSize = readVintValue(buffer, inner + innerIdLength, innerSizeLength)
+                        val innerBody = inner + innerIdLength + innerSizeLength
+                        when (innerId) {
+                            EBML_ID_TIMECODE_SCALE -> {
+                                var value = 0L
+                                for (i in 0 until innerSize.toInt().coerceAtMost(8)) {
+                                    value = (value shl 8) or (buffer[innerBody + i].toLong() and 0xFF)
+                                }
+                                if (value > 0) timecodeScale = value
+                            }
+
+                            EBML_ID_DURATION -> {
+                                duration = when (innerSize.toInt()) {
+                                    4 -> java.lang.Float.intBitsToFloat(readIntBigEndian(buffer, innerBody)).toDouble()
+                                    8 -> java.lang.Double.longBitsToDouble(readLongBigEndian(buffer, innerBody))
+                                    else -> null
+                                }
+                            }
+                        }
+                        if (innerId == EBML_ID_DURATION) break
+                        if (innerSize <= 0) break
+                        inner = innerBody + innerSize.toInt()
+                    }
+                    if (duration != null) break
+                }
+                if (size <= 0) break
+                position = bodyStart + size.toInt()
+                if (position <= bodyStart) break
+            }
+            duration?.let { it * timecodeScale / 1_000_000_000.0 }?.takeIf { it > 1.0 }
+        }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** EBML 变长整数的长度 (含标志位), 非法返回 `null`. */
+    private fun vintLength(buffer: ByteArray, offset: Int): Int? {
+        if (offset >= buffer.size) return null
+        val first = buffer[offset].toInt() and 0xFF
+        if (first == 0) return null
+        for (bit in 7 downTo 1) {
+            if (first and (1 shl bit) != 0) return 9 - bit
+        }
+        return 1
+    }
+
+    /** EBML 元素 ID 是原样字节, 不能剥掉标志位 (例如 Segment 就是 0x18538067). */
+    private fun readRawId(buffer: ByteArray, offset: Int, length: Int): Long {
+        if (length <= 0 || offset + length > buffer.size) return 0L
+        var value = 0L
+        for (i in 0 until length) {
+            value = (value shl 8) or (buffer[offset + i].toLong() and 0xFF)
+        }
+        return value
+    }
+
+    private fun readVintValue(buffer: ByteArray, offset: Int, length: Int): Long {
+        if (length <= 0 || offset + length > buffer.size) return 0L
+        var value = (buffer[offset].toLong() and 0xFF) and ((1L shl (8 - length)) - 1)
+        for (i in 1 until length) {
+            value = (value shl 8) or (buffer[offset + i].toLong() and 0xFF)
+        }
+        return value
+    }
+
+    private fun readIntBigEndian(buffer: ByteArray, offset: Int): Int =
+        ((buffer[offset].toInt() and 0xFF) shl 24) or
+                ((buffer[offset + 1].toInt() and 0xFF) shl 16) or
+                ((buffer[offset + 2].toInt() and 0xFF) shl 8) or
+                (buffer[offset + 3].toInt() and 0xFF)
+
+    private fun readLongBigEndian(buffer: ByteArray, offset: Int): Long {
+        var value = 0L
+        for (i in 0 until 8) {
+            value = (value shl 8) or (buffer[offset + i].toLong() and 0xFF)
+        }
+        return value
+    }
+
+    private fun readIsoBmffDurationSeconds(path: String): Double? = try {
         java.io.RandomAccessFile(path, "r").use { raf ->
             val fileLength = raf.length()
             var position = 0L
@@ -844,7 +1003,21 @@ private const val COPY_TIMEOUT_MILLIS = 10L * 60 * 1000
 /** 整片解码/扫描时每段覆盖的秒数: 越小进度越细, 但每段 ffmpeg 启动开销越多. */
 private const val CHUNK_SECONDS = 45.0
 
+/** 单段抽样解码的超时. 一段只有 3 秒画面, 90 秒还没跑完基本就是引擎卡住了. */
+private const val SAMPLE_TIMEOUT_MILLIS = 90L * 1000
+
+/** 进度心跳间隔: 段内没有真实进度时, 靠它让进度条持续前进. */
+private const val PROGRESS_TICK_MILLIS = 350L
+
+/** 分段校验最多切多少段, 防止超长片切出几千段. */
+private const val MAX_PASSES = 400
+
 private val logger = logger<JvmLibraryFileLinker>()
 
 /** mp4 / mov 等 ISO BMFF 容器的常见首个 box 类型. */
+private const val EBML_ID_SEGMENT = 0x18538067
+private const val EBML_ID_INFO = 0x1549A966
+private const val EBML_ID_TIMECODE_SCALE = 0x2AD7B1
+private const val EBML_ID_DURATION = 0x4489
+
 private val MP4_BOX_HEAD_TYPES = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "pdin")

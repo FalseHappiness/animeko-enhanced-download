@@ -80,8 +80,11 @@ data class LibraryBulkProgress(
     val cacheIds: Set<String> = emptySet(),
     /** 这次任务用的校验精度, 用于文案. */
     val mode: VerifyMode? = null,
+    /** 当前这一集自己的进度 (0~1). 只有一集在跑时, 没有它进度条会一直停在 0. */
+    val current: Float = 0f,
 ) {
-    val percent: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
+    val percent: Float
+        get() = if (total <= 0) 0f else ((done + current.coerceIn(0f, 1f)) / total).coerceIn(0f, 1f)
 
     fun matches(ids: Collection<String>): Boolean =
         cacheIds.isEmpty() || ids.any { it in cacheIds }
