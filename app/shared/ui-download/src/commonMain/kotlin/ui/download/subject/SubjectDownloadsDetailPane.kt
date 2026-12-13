@@ -440,7 +440,7 @@ private fun LibraryTaskSelectionDialog(
 ) {
     val selected = remember(mode, candidates) { mutableStateListOf<String>().apply { addAll(candidates.map { it.id }) } }
     // 校验精度: 抽样解码 / 不解码的全片扫描 / 分段整片解码
-    var verifyMode by remember(mode) { mutableStateOf(VerifyMode.SAMPLED) }
+    var verifyMode by remember(mode) { mutableStateOf(VerifyMode.KEYFRAME) }
     var samples by remember(mode) { mutableStateOf(5) }
     var samplesExpanded by remember(mode) { mutableStateOf(false) }
     AlertDialog(
@@ -457,20 +457,26 @@ private fun LibraryTaskSelectionDialog(
                     )
                     VerifyModeOption(
                         selected = verifyMode == VerifyMode.SAMPLED,
-                        title = "抽样解码 (快)",
-                        description = "沿整条时间轴均匀取几段解码, 几秒出结果",
+                        title = "抽样解码 (最快)",
+                        description = "沿整条时间轴均匀取几段解码, 几秒出结果, 但只覆盖抽中的那几秒",
                         onClick = { verifyMode = VerifyMode.SAMPLED },
                     )
                     VerifyModeOption(
+                        selected = verifyMode == VerifyMode.KEYFRAME,
+                        title = "关键帧扫描 (推荐)",
+                        description = "全片只解关键帧, 覆盖整个文件, 速度约是全解码的 3 倍",
+                        onClick = { verifyMode = VerifyMode.KEYFRAME },
+                    )
+                    VerifyModeOption(
                         selected = verifyMode == VerifyMode.FAST_SCAN,
-                        title = "全片扫描 (推荐, 不解码)",
-                        description = "把整个文件顺序读一遍再丢弃, 能发现截断/丢包/坏索引, 速度接近磁盘读取",
+                        title = "结构扫描 (不解码)",
+                        description = "只把文件按包读一遍, 能发现截断/丢包/坏索引, 发现不了画面数据损坏",
                         onClick = { verifyMode = VerifyMode.FAST_SCAN },
                     )
                     VerifyModeOption(
                         selected = verifyMode == VerifyMode.FULL_DECODE,
-                        title = "整片解码 (最慢)",
-                        description = "分 45 秒一段把整集都解一遍, 最彻底, 一集要好几分钟",
+                        title = "整片解码 (最彻底)",
+                        description = "逐帧解一遍, 唯一能百分百确认每一帧都能解的方法, 一集要好几分钟",
                         onClick = { verifyMode = VerifyMode.FULL_DECODE },
                     )
                     if (verifyMode == VerifyMode.SAMPLED) {

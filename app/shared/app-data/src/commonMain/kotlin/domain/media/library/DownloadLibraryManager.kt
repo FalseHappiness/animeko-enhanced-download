@@ -876,6 +876,7 @@ class DownloadLibraryManager(
         val label = when {
             transferOnly -> "正在转移"
             effectiveMode == VerifyMode.FULL_DECODE -> "正在整片解码校验并转移"
+            effectiveMode == VerifyMode.KEYFRAME -> "正在关键帧扫描校验并转移"
             effectiveMode == VerifyMode.FAST_SCAN -> "正在全片扫描校验并转移"
             else -> "正在校验并转移"
         }

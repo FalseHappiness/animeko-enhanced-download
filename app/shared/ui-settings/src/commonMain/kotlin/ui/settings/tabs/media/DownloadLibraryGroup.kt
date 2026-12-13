@@ -204,9 +204,10 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                         Text("校验精度", style = MaterialTheme.typography.bodyLarge)
                         Text(
                             when (settings.downloadLibraryVerifyMode) {
-                                VerifyMode.SAMPLED -> "抽样解码: 沿时间轴取几段解码, 几秒出结果"
-                                VerifyMode.FAST_SCAN -> "全片扫描: 不解码, 顺序读一遍, 速度接近磁盘读取"
-                                VerifyMode.FULL_DECODE -> "整片解码: 分 45 秒一段全部解一遍, 最彻底也最慢"
+                                VerifyMode.SAMPLED -> "抽样解码: 沿时间轴取几段解码, 几秒出结果, 但只覆盖抽中的那几秒"
+                                VerifyMode.KEYFRAME -> "关键帧扫描: 全片只解关键帧, 覆盖整个文件又不慢, 推荐"
+                                VerifyMode.FAST_SCAN -> "结构扫描: 不解码, 顺序读一遍, 只能发现截断/丢包/坏索引"
+                                VerifyMode.FULL_DECODE -> "整片解码: 逐帧解一遍, 唯一能百分百确认的方法, 一集要好几分钟"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -217,16 +218,18 @@ fun SettingsScope.DownloadLibrarySettings(state: DownloadLibraryGroupState) {
                             Text(
                                 when (settings.downloadLibraryVerifyMode) {
                                     VerifyMode.SAMPLED -> "抽样解码 ▾"
-                                    VerifyMode.FAST_SCAN -> "全片扫描 ▾"
+                                    VerifyMode.KEYFRAME -> "关键帧扫描 ▾"
+                                    VerifyMode.FAST_SCAN -> "结构扫描 ▾"
                                     VerifyMode.FULL_DECODE -> "整片解码 ▾"
                                 },
                             )
                         }
                         DropdownMenu(expanded = modeExpanded, onDismissRequest = { modeExpanded = false }) {
                             listOf(
-                                VerifyMode.SAMPLED to "抽样解码 (快)",
-                                VerifyMode.FAST_SCAN to "全片扫描 (不解码)",
-                                VerifyMode.FULL_DECODE to "整片解码 (最慢)",
+                                VerifyMode.SAMPLED to "抽样解码 (最快)",
+                                VerifyMode.KEYFRAME to "关键帧扫描 (推荐)",
+                                VerifyMode.FAST_SCAN to "结构扫描 (不解码)",
+                                VerifyMode.FULL_DECODE to "整片解码 (最彻底)",
                             ).forEach { (mode, text) ->
                                 DropdownMenuItem(
                                     text = { Text(text) },

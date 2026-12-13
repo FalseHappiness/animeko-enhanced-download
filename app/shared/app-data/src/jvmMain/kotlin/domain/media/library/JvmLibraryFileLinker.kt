@@ -284,7 +284,26 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             if (isTailBlank(file, size)) {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
-            decodeFailure(path, mode, sampleCount, onProgress, onLabel)?.let { reason ->
+            // 先做一遍"只读包不解码"的结构扫描: 百来 MB/s, 能立刻抓出截断/坏索引/丢包,
+            // 这一步的进度占 35%, 剩下的 65% 留给真正的解码校验.
+            if (mode != VerifyMode.FAST_SCAN) {
+                val structureFailure = decodeFailure(
+                    path, VerifyMode.FAST_SCAN, sampleCount,
+                    onProgress = { progress -> onProgress?.invoke(progress * 0.35f) },
+                    onLabel = onLabel?.let { callback -> { label: String -> callback("结构扫描 · $label") } },
+                )
+                if (structureFailure != null) {
+                    return@withContext VideoProbeResult(false, size, structureFailure)
+                }
+            }
+            val decodeProgress: ((Float) -> Unit)? =
+                if (mode == VerifyMode.FAST_SCAN) {
+                    onProgress
+                } else {
+                    val callback: (Float) -> Unit = { progress -> onProgress?.invoke(0.35f + progress * 0.65f) }
+                    callback
+                }
+            decodeFailure(path, mode, sampleCount, decodeProgress, onLabel)?.let { reason ->
                 return@withContext VideoProbeResult(false, size, reason)
             }
             VideoProbeResult(true, size)
@@ -311,6 +330,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         onLabel: ((String) -> Unit)? = null,
     ): String? = decodeSlots.withPermit {
         val deep = mode == VerifyMode.FULL_DECODE
+        val keyframe = mode == VerifyMode.KEYFRAME
         val copyOnly = mode == VerifyMode.FAST_SCAN
         installFfmpegLogHandler()
         val errors = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -321,7 +341,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         }
         val count = sampleCount.coerceIn(1, MAX_VERIFY_SAMPLES)
         val duration = readDurationSeconds(path)
-        val passes = buildDecodePasses(duration, count, deep = deep, copyOnly = copyOnly)
+        val passes = buildDecodePasses(duration, count, deep = deep, copyOnly = copyOnly, keyframe = keyframe)
         val totalPasses = passes.size.coerceAtLeast(1)
         var temp: java.nio.file.Path? = null
         var seekUnsupported = false
@@ -369,6 +389,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                         val timeout = when {
                             copyOnly -> COPY_TIMEOUT_MILLIS
                             deep || seekUnsupported -> DECODE_TIMEOUT_MILLIS
+                            keyframe -> KEYFRAME_TIMEOUT_MILLIS
                             else -> SAMPLE_TIMEOUT_MILLIS
                         }
                         // 不解码的全片扫描: remux 到 /dev/null, 只把每个包读一遍, 速度接近磁盘读取.
@@ -381,26 +402,31 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                                 listOf("-c", "copy", "-an", "-sn", "-dn", "-f", container, "-y", "/dev/null")
                             } else {
                                 listOf(
-                                    "-frames:v", if (deep || seekUnsupported) "100000000" else "900",
+                                    "-frames:v", if (deep || keyframe || seekUnsupported) "100000000" else "900",
                                     "-vf", "scale=32:32",
                                     "-c:v", "mpeg4",
-                                    "-threads", "1",
+                                    // 多线程解码: 判定只看退出码/错误行, 不会再被 "too many threads/slices" 告警误伤
+                                    "-threads", "0",
                                     "-qscale:v", "31",
                                     "-an", "-sn", "-dn",
                                     "-f", container,
                                     "-y", target,
                                 )
                             }
+                            val extraInput = if (keyframe) listOf("-skip_frame", "nokey") else emptyList()
                             val outcome = runFfmpegBounded(
                                 listOf(
                                     "-hide_banner",
                                     "-nostdin",
                                     "-v", "error",
+                                    // -xerror: 一出现解码错误就以非 0 退出. 没有它, 坏数据只会打印
+                                    // "Invalid NAL unit size" 之类的日志而退出码仍是 0, 于是"坏文件被判成好的".
+                                    "-xerror",
                                     "-err_detect", "explode",
                                     // 限制探测规模: 坏索引的长片否则会在开头分析很久, 表现为进度条卡住不动
                                     "-probesize", "8M",
                                     "-analyzeduration", "8M",
-                                ) + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
+                                ) + extraInput + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
                                 timeout,
                             )
                             if (outcome.timedOut) {
@@ -410,6 +436,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                             }
                             ok = outcome.ok
                             exitCode = outcome.exitCode
+                            if (!ok && !copyOnly) ok = isProbablyPlayable(errors)
                             if (ok) break
                             val text = errors.joinToString(" | ")
                             val muxUnsupported = text.contains("not supported", ignoreCase = true) ||
@@ -493,6 +520,23 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         return FfmpegOutcome(ok = result.isSuccess, exitCode = result.exitCode)
     }
 
+    /**
+     * 退出码非 0 时再判一次: 只有"确实坏"才判坏.
+     *
+     * 裁剪版 ffmpeg 对某些合法流也会报无害告警 (切片数、PPS、时间戳), 这类不该算损坏;
+     * 反过来, 真正损坏时日志里一定有 Invalid NAL / Error splitting the input / 解码错误 之类的明确信号.
+     */
+    private fun isProbablyPlayable(errors: List<String>): Boolean {
+        if (errors.isEmpty()) return false
+        val corrupted = errors.any { line ->
+            CORRUPTION_ERROR_PATTERNS.any { pattern -> line.contains(pattern, ignoreCase = true) }
+        }
+        if (corrupted) return false
+        return errors.all { line ->
+            BENIGN_DECODE_ERRORS.any { pattern -> line.contains(pattern, ignoreCase = true) }
+        }
+    }
+
     private class FfmpegOutcome(
         val ok: Boolean = false,
         val exitCode: Int = -1,
@@ -511,28 +555,44 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         count: Int,
         deep: Boolean,
         copyOnly: Boolean,
+        keyframe: Boolean = false,
     ): List<DecodePass> {
-        if (copyOnly || deep) {
-            if (duration != null && duration > CHUNK_SECONDS * 1.5) {
+        if (copyOnly || deep || keyframe) {
+            // 关键帧扫描只解 I 帧, 每段可以切得长一些, 段数少启动开销就小
+            val chunk = if (keyframe) KEYFRAME_CHUNK_SECONDS else CHUNK_SECONDS
+            if (duration != null && duration > chunk * 1.5) {
                 return buildList {
                     var start = 0.0
                     while (start < duration - 1.0) {
                         val text = formatTimestamp(start)
                         add(
                             DecodePass(
-                                label = if (copyOnly) "第 $text 处" else "解码到第 $text 处",
+                                label = when {
+                                    copyOnly -> "第 $text 处"
+                                    keyframe -> "关键帧扫到 $text"
+                                    else -> "解码到第 $text 处"
+                                },
                                 inputArgs = listOf(
                                     "-ss", formatSeconds(start),
-                                    "-t", formatSeconds(minOf(CHUNK_SECONDS + 2.0, duration - start)),
+                                    "-t", formatSeconds(minOf(chunk + 2.0, duration - start)),
                                 ),
                             ),
                         )
-                        start += CHUNK_SECONDS
+                        start += chunk
                         if (size >= MAX_PASSES) return@buildList
                     }
                 }
             }
-            return listOf(DecodePass(if (copyOnly) "整片" else "整片解码", emptyList()))
+            return listOf(
+                DecodePass(
+                    when {
+                        copyOnly -> "整片"
+                        keyframe -> "整片关键帧"
+                        else -> "整片解码"
+                    },
+                    emptyList(),
+                ),
+            )
         }
         return buildList {
             if (duration != null && duration > 10.0) {
@@ -1057,6 +1117,35 @@ private const val COPY_TIMEOUT_MILLIS = 10L * 60 * 1000
 
 /** 整片解码/扫描时每段覆盖的秒数: 越小进度越细, 但每段 ffmpeg 启动开销越多. */
 private const val CHUNK_SECONDS = 45.0
+
+/**
+ * 明确的"数据坏了"日志特征. 这些一律判坏, 哪怕退出码是 0.
+ *
+ * 实测: 把 mp4 中段挖空/写入随机数据后, 解码器会输出 "Invalid NAL unit size"、
+ * "Error splitting the input into NAL units"、"Invalid level prefix" 等, 而播放器正是在这些位置卡住/花屏.
+ */
+private val CORRUPTION_ERROR_PATTERNS = listOf(
+    "Invalid NAL unit size",
+    "Error splitting the input into NAL units",
+    "Invalid level prefix",
+    "out of range",
+    "error while decoding",
+    "Error while decoding",
+    "Invalid data found",
+    "moov atom not found",
+    "Decode error",
+    "Invalid frame size",
+    "concealing",  // 报"concealing errors"说明已经丢帧了
+    "corrupt",
+    "Truncating packet",
+    "Invalid packet",
+)
+
+/** 关键帧扫描每段覆盖的秒数. 只解 I 帧, 段切长一点能少几次进程启动. */
+private const val KEYFRAME_CHUNK_SECONDS = 180.0
+
+/** 关键帧扫描单段的超时. 只解 I 帧, 一段几分钟的片段通常十几秒内完成. */
+private const val KEYFRAME_TIMEOUT_MILLIS = 6L * 60 * 1000
 
 /** 同时进行的解码校验数上限. */
 private const val MAX_PARALLEL_DECODES = 2
