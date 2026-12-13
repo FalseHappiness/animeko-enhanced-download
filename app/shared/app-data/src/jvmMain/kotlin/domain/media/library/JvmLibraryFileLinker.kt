@@ -226,7 +226,9 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         mode: VerifyMode,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)?,
-    ): VideoProbeResult = probeImpl(path, expectedExtension, expectedBytes, mode, sampleCount, onProgress)
+        onLabel: ((String) -> Unit)?,
+    ): VideoProbeResult =
+        probeImpl(path, expectedExtension, expectedBytes, mode, sampleCount, onProgress, onLabel)
 
     private suspend fun probeImpl(
         path: String,
@@ -235,6 +237,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         mode: VerifyMode,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)?,
+        onLabel: ((String) -> Unit)? = null,
     ): VideoProbeResult = withContext(Dispatchers.IO_) {
         try {
             val file: Path = Paths.get(path)
@@ -279,7 +282,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             if (isTailBlank(file, size)) {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
-            decodeFailure(path, mode, sampleCount, onProgress)?.let { reason ->
+            decodeFailure(path, mode, sampleCount, onProgress, onLabel)?.let { reason ->
                 return@withContext VideoProbeResult(false, size, reason)
             }
             VideoProbeResult(true, size)
@@ -303,6 +306,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         mode: VerifyMode,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)?,
+        onLabel: ((String) -> Unit)? = null,
     ): String? = decodeSlots.withPermit {
         val deep = mode == VerifyMode.FULL_DECODE
         val copyOnly = mode == VerifyMode.FAST_SCAN
@@ -355,6 +359,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                         currentCoroutineContext().ensureActive()
                         errors.clear()
                         passStartedAt = System.nanoTime()
+                        // 让界面显示"正在解码第 32:15 处 (4/8)", 否则只有百分比, 看不出在做哪一段
+                        onLabel?.invoke(pass.label)
                         val inputArgs =
                             if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
                         // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件

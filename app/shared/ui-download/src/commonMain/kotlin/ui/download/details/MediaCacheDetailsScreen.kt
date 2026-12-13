@@ -280,7 +280,8 @@ private fun LibraryTaskSection(
     val busy = state?.isBusy == true
     val progress = state?.progress ?: 0f
     val label = when (stage) {
-        LibraryStage.VERIFYING -> "校验中 ${(progress * 100).toInt()}%"
+        LibraryStage.VERIFYING -> state?.message?.let { "校验中 ${(progress * 100).toInt()}% · $it" }
+            ?: "校验中 ${(progress * 100).toInt()}%"
         LibraryStage.VERIFIED -> "已校验 ✓"
         LibraryStage.VERIFY_FAILED -> "校验未通过"
         LibraryStage.TRANSFERRING -> "转移中 ${(progress * 100).toInt()}%"

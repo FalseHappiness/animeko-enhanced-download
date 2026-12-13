@@ -262,7 +262,8 @@ fun DownloadRow(
 private fun LibraryStageRow(state: LibraryEpisodeState) {
     val failed = state.stage == LibraryStage.VERIFY_FAILED || state.stage == LibraryStage.TRANSFER_FAILED
     val label = when (state.stage) {
-        LibraryStage.VERIFYING -> "校验中 ${(state.progress * 100).toInt()}%"
+        LibraryStage.VERIFYING -> state.message?.let { "校验中 ${(state.progress * 100).toInt()}% · $it" }
+            ?: "校验中 ${(state.progress * 100).toInt()}%"
         LibraryStage.VERIFIED -> "已校验 ✓"
         LibraryStage.VERIFY_FAILED -> "校验未通过"
         LibraryStage.TRANSFERRING -> "转移中 ${(state.progress * 100).toInt()}%"

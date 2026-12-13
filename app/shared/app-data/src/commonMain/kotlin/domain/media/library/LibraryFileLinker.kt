@@ -63,6 +63,7 @@ interface LibraryFileLinker {
         mode: VerifyMode,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)? = null,
+        onLabel: ((String) -> Unit)? = null,
     ): VideoProbeResult = probeVideoSampled(
         path, expectedExtension, expectedBytes,
         deep = mode == VerifyMode.FULL_DECODE,

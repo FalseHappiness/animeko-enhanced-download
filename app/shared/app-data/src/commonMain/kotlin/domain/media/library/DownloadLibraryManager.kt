@@ -553,12 +553,21 @@ class DownloadLibraryManager(
                     return DownloadLibraryReport(skipped = 1, rootDir = root)
                 }
             }
+            var verifyProgress = 0f
+            var verifyLabel: String? = null
             setStage(download.id, LibraryStage.VERIFYING, 0f)
             val sourceProbe = linker.probeVideoChecked(
                 localFile.filePath, extension, expectedBytes,
                 mode = mode ?: settings.downloadLibraryVerifyMode,
                 sampleCount = sampleCountOverride ?: settings.downloadLibraryVerifySamples,
-                onProgress = { progress -> setStage(download.id, LibraryStage.VERIFYING, progress) },
+                onProgress = { progress ->
+                    verifyProgress = progress
+                    setStage(download.id, LibraryStage.VERIFYING, progress, message = verifyLabel)
+                },
+                onLabel = { label ->
+                    verifyLabel = label
+                    setStage(download.id, LibraryStage.VERIFYING, verifyProgress, message = label)
+                },
             )
             if (!sourceProbe.ok) {
                 sourceIssue = buildIssue(download, media, metadata, localFile.filePath, sourceProbe)
