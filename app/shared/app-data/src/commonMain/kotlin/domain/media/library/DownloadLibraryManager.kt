@@ -14,6 +14,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -855,11 +856,11 @@ class DownloadLibraryManager(
         try {
             exportMutex.withLock {
                 publish(label)
-                kotlinx.coroutines.coroutineScope {
+                coroutineScope {
                     var currentId: String? = null
-                    val watcher = kotlinx.coroutines.launch {
+                    val watcher = launch {
                         while (true) {
-                            kotlinx.coroutines.delay(400)
+                            delay(400)
                             val id = currentId ?: continue
                             val state = _episodeStates.value[id] ?: continue
                             if (state.isBusy) publishCurrent(state.progress)
