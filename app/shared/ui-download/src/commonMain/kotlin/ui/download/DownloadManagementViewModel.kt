@@ -198,7 +198,9 @@ class DownloadManagementViewModel(
     ) {
         val manager = libraryManager ?: return
         if (ids.isEmpty()) return
-        libraryTaskJobs[ids]?.cancel()
+        // 这一批已经在跑: 再点一次不该重启, 否则正在跑的进度会被换成"排队中", 取消按钮还会指向新任务
+        val existing = libraryTaskJobs[ids]
+        if (existing != null && existing.isActive) return
         libraryTaskJobs[ids] = backgroundScope.launch {
             try {
                 runCatching { manager.runTasks(ids, transferOnly, forceVerify, mode, sampleCount) }

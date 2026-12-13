@@ -10,6 +10,8 @@
 package me.him188.ani.app.domain.media.library
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.exp
 import kotlin.random.Random
 import me.him188.ani.utils.coroutines.IO_
 import java.nio.file.Files
@@ -45,8 +48,21 @@ class JvmLibraryFileLinker : LibraryFileLinker {
     @Volatile
     private var decodeErrorSink: ((String) -> Unit)? = null
 
-    /** ffmpeg 的日志处理器是全局的, 并发解码会互相串台, 这里串行化. */
-    private val decodeMutex = Mutex()
+    /**
+     * 同时最多跑几个解码校验.
+     *
+     * ffmpeg 的日志处理器是进程级全局的, 太多并发会串台; 但完全串行又会让第二部番剧一直排队,
+     * 所以折中为 2 个并行.
+     */
+    private val decodeSlots = kotlinx.coroutines.sync.Semaphore(MAX_PARALLEL_DECODES)
+
+    /**
+     * 解码调用跑在这个独立作用域里.
+     *
+     * `ffmpegKit.execute` 是 JNI 阻塞调用, 用户点"取消"时没法真的中断它,
+     * 所以把它放到独立作用域, 调用方只 `await` 它: 取消/超时就放弃等待, 阻塞线程自己在后台跑完.
+     */
+    private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO_)
     override suspend fun linkOrCopy(
         sourcePath: String,
         targetPath: String,
@@ -287,7 +303,7 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         mode: VerifyMode,
         sampleCount: Int,
         onProgress: ((Float) -> Unit)?,
-    ): String? = decodeMutex.withLock {
+    ): String? = decodeSlots.withPermit {
         val deep = mode == VerifyMode.FULL_DECODE
         val copyOnly = mode == VerifyMode.FAST_SCAN
         installFfmpegLogHandler()
@@ -327,8 +343,8 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                         delay(PROGRESS_TICK_MILLIS)
                         val elapsed = System.nanoTime() - passStartedAt
                         val expect = passEstimateNanos.coerceAtLeast(400_000_000L)
-                        // 估到 0.9 就停住, 真正完成由下面那段推进
-                        val within = (elapsed.toDouble() / (expect * 2.0)).coerceIn(0.0, 0.9)
+                        // 指数逼近: 开头涨得快, 之后越来越慢但一直在涨, 不会定格在某个数字上
+                        val within = (1.0 - exp(-elapsed.toDouble() / (expect * 1.5))).coerceIn(0.0, 0.97)
                         val overall = ((completed + within) / totalPasses).toFloat()
                         onProgress?.invoke(overall.coerceIn(0f, 0.99f))
                     }
@@ -367,23 +383,25 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                                     "-y", target,
                                 )
                             }
-                            val session = kotlinx.coroutines.withTimeoutOrNull(timeout) {
-                                ffmpegKit.execute(
-                                    listOf(
-                                        "-hide_banner",
-                                        "-nostdin",
-                                        "-v", "error",
-                                        "-err_detect", "explode",
-                                    ) + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
-                                )
-                            }
-                            if (session == null) {
+                            val outcome = runFfmpegBounded(
+                                listOf(
+                                    "-hide_banner",
+                                    "-nostdin",
+                                    "-v", "error",
+                                    "-err_detect", "explode",
+                                    // 限制探测规模: 坏索引的长片否则会在开头分析很久, 表现为进度条卡住不动
+                                    "-probesize", "8M",
+                                    "-analyzeduration", "8M",
+                                ) + inputArgs + listOf("-i", path, "-map", "0:v:0") + tail,
+                                timeout,
+                            )
+                            if (outcome.timedOut) {
                                 logger.warn { "Decode check timed out for $path" }
                                 giveUp = true
                                 break@outer
                             }
-                            ok = session.isSuccess
-                            exitCode = session.exitCode
+                            ok = outcome.ok
+                            exitCode = outcome.exitCode
                             if (ok) break
                             val text = errors.joinToString(" | ")
                             val muxUnsupported = text.contains("not supported", ignoreCase = true) ||
@@ -443,6 +461,35 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             temp?.let { runCatching { java.nio.file.Files.deleteIfExists(it) } }
         }
     }
+
+    /**
+     * 在独立作用域里跑一次 ffmpeg, 只等 [timeoutMillis]; 调用方被取消时立即放弃等待.
+     *
+     * 返回 `timedOut = true` 表示"这一趟没结论", 由调用方按"无法判定"处理, 不能判文件坏.
+     */
+    private suspend fun runFfmpegBounded(args: List<String>, timeoutMillis: Long): FfmpegOutcome {
+        val deferred = decodeScope.async {
+            ffmpegKit.execute(args)
+        }
+        val result = try {
+            kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) { deferred.await() }
+        } catch (e: CancellationException) {
+            // 用户点了取消: 不再等这个 JNI 调用
+            deferred.cancel()
+            throw e
+        }
+        if (result == null) {
+            deferred.cancel()
+            return FfmpegOutcome(timedOut = true)
+        }
+        return FfmpegOutcome(ok = result.isSuccess, exitCode = result.exitCode)
+    }
+
+    private class FfmpegOutcome(
+        val ok: Boolean = false,
+        val exitCode: Int = -1,
+        val timedOut: Boolean = false,
+    )
 
     /**
      * 把一次校验拆成若干"段": 每段一次 ffmpeg, 段与段之间能报进度、能取消.
@@ -1002,6 +1049,9 @@ private const val COPY_TIMEOUT_MILLIS = 10L * 60 * 1000
 
 /** 整片解码/扫描时每段覆盖的秒数: 越小进度越细, 但每段 ffmpeg 启动开销越多. */
 private const val CHUNK_SECONDS = 45.0
+
+/** 同时进行的解码校验数上限. */
+private const val MAX_PARALLEL_DECODES = 2
 
 /** 单段抽样解码的超时. 一段只有 3 秒画面, 90 秒还没跑完基本就是引擎卡住了. */
 private const val SAMPLE_TIMEOUT_MILLIS = 90L * 1000

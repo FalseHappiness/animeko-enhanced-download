@@ -24,7 +24,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.io.files.Path
 import me.him188.ani.app.data.models.preference.MediaCacheSettings
 import me.him188.ani.app.data.repository.user.Settings
@@ -136,7 +138,9 @@ class DownloadLibraryManager(
     parentScope: CoroutineScope,
 ) {
     private val scope = parentScope.childScope()
-    private val exportMutex = Mutex()
+    // 允许多部番剧同时校验/转移: 以前是一把全局锁, 第二个番剧只能干等,
+    // 表现就是"点了校验却显示排队中, 进度一动不动".
+    private val exportSlots = Semaphore(MAX_PARALLEL_LIBRARY_TASKS)
 
     /** 已成功整理过的 (缓存 id + 配置) 组合, 避免每秒刷新时重复检查文件系统. */
     private val exportedKeys: MutableSet<String> = mutableSetOf()
@@ -368,7 +372,7 @@ class DownloadLibraryManager(
             val targets = downloads.downloads.value.filter { it.cache.state.first() == MediaCacheState.COMPLETED }
             val targetIds = targets.mapTo(HashSet()) { it.id }
             _bulkProgress.value = LibraryBulkProgress(0, targets.size, "正在整理已完成下载", cacheIds = targetIds)
-            val report = exportMutex.withLock {
+            val report = exportSlots.withPermit {
                 var result = DownloadLibraryReport(rootDir = resolveRootDir(settings))
                 exportedKeys.clear()
                 automaticFailures.clear()
@@ -404,7 +408,7 @@ class DownloadLibraryManager(
      */
     suspend fun exportNow(download: MediaDownload): DownloadLibraryReport {
         val settings = mediaCacheSettings.flow.first()
-        val report = exportMutex.withLock { exportOne(download, settings) }
+        val report = exportSlots.withPermit { exportOne(download, settings) }
         _lastReport.value = report
         return report
     }
@@ -471,7 +475,7 @@ class DownloadLibraryManager(
             }
             if (!allowed) return@launch
             try {
-                val report = exportMutex.withLock { exportOne(download, settings) }
+                val report = exportSlots.withPermit { exportOne(download, settings) }
                 _lastReport.value = _lastReport.value + report
                 if (report.failed == 0) {
                     exportedKeys.add(key)
@@ -801,7 +805,7 @@ class DownloadLibraryManager(
     suspend fun forceTransfer(cacheId: String): Boolean {
         val download = downloads.findDownload(cacheId) ?: return false
         val settings = mediaCacheSettings.flow.first()
-        val report = exportMutex.withLock { exportOne(download, settings, skipVerify = true) }
+        val report = exportSlots.withPermit { exportOne(download, settings, skipVerify = true) }
         _lastReport.value = _lastReport.value + report
         if (report.failed == 0 && report.broken == 0) {
             exportedKeys.add(exportKey(download, settings))
@@ -824,6 +828,13 @@ class DownloadLibraryManager(
         val settings = mediaCacheSettings.flow.first()
         val targets = cacheIds.mapNotNull { id -> downloads.findDownload(id) }
         val ids = targets.mapTo(HashSet()) { it.id }
+        // 重复点"校验": 这一批已经在跑/排队中, 就不要再起一个, 否则会把正在跑的进度条换成"排队中",
+        // 而且取消按钮指向的是新任务, 旧任务看起来就"取消不了".
+        val alreadyRunning = _tasks.value.any { it.cacheIds.isNotEmpty() && it.cacheIds.any { id -> id in ids } }
+        if (alreadyRunning) {
+            logger.info { "Library task for ${ids.size} episode(s) is already running, ignore duplicate request" }
+            return 0
+        }
         val effectiveMode = if (transferOnly) null else (mode ?: settings.downloadLibraryVerifyMode)
         _busy.value = true
         var failed = 0
@@ -854,7 +865,7 @@ class DownloadLibraryManager(
         publish("排队中")
         var cancelled = false
         try {
-            exportMutex.withLock {
+            exportSlots.withPermit {
                 publish(label)
                 coroutineScope {
                     var currentId: String? = null
@@ -1026,6 +1037,9 @@ class DownloadLibraryManager(
         private const val MAX_AUTOMATIC_FAILURES = 2
         private val FORCED_EXPORT_COOLDOWN = 20.seconds
         private const val MAX_NAME_VARIANTS = 20
+
+        /** 同时进行的"校验+转移"批次数. 校验本身是 I/O + 单线程解码, 2 个并行足够快又不会互相拖死. */
+        private const val MAX_PARALLEL_LIBRARY_TASKS = 2
         private val CANDIDATE_EXTENSIONS = listOf("mkv", "mp4", "ts", "webm", "avi", "flv")
     }
 }
