@@ -325,13 +325,19 @@ private fun SubjectDownloadsLibraryTaskBar(
                 }
             }
         }
-        // 前面还有任务在跑: 明确告诉用户是在排队, 而不是进度条卡住不动
+        // 前面还有任务在跑: 明确告诉用户是在排队, 而不是进度条卡住不动; 排队也要能取消
         if (queued != null && running == null) {
-            Text(
-                "排队中: ${queued.total} 集, 等前面那批跑完会自动开始",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "排队中: ${queued.total} 集, 等前面那批跑完会自动开始",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onCancel != null) {
+                    TextButton(onClick = onCancel) { Text("取消", style = MaterialTheme.typography.labelMedium) }
+                }
+            }
         }
         // 跑完之后进度条会消失, 这里留一条结果, 否则用户不知道到底校验了没有、成功了没有
         if (running == null && queued == null) {

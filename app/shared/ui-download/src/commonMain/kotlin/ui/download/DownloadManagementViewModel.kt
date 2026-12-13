@@ -212,14 +212,22 @@ class DownloadManagementViewModel(
 
     /** 取消这一批校验/转移 (整片解码很慢, 用户可能中途不要了). */
     fun cancelLibraryTasks(ids: Set<String>? = null) {
+        val manager = libraryManager
         if (ids == null) {
             libraryTaskJobs.values.forEach { it.cancel() }
             libraryTaskJobs.clear()
+            if (manager != null) backgroundScope.launch { manager.cancelTasks(allLibraryTaskIds()) }
             return
         }
-        libraryTaskJobs[ids]?.cancel()
-        libraryTaskJobs.remove(ids)
+        // 只取消"完全相同的键"是不行的: 任务可能是从详情页或自动巡检起的, 或者只选了其中几集.
+        // 这里既取消本地 job, 也交给管理器按集匹配, 保证取消按钮一定有效.
+        libraryTaskJobs.filterKeys { key -> key.any { it in ids } }.values.forEach { it.cancel() }
+        libraryTaskJobs.keys.removeAll { key -> key.any { it in ids } }
+        if (manager != null) backgroundScope.launch { manager.cancelTasks(ids) }
     }
+
+    private fun allLibraryTaskIds(): Set<String> =
+        libraryTasks.value.flatMapTo(HashSet()) { it.cacheIds }
 
     /** 某一集在下载库里的路径, 用于复制路径/打开所在文件夹. */
     suspend fun libraryPathOf(id: String): String? = libraryManager?.libraryPathOf(id)

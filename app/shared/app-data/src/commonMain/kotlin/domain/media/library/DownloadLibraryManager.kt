@@ -14,6 +14,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -141,6 +142,15 @@ class DownloadLibraryManager(
     // 允许多部番剧同时校验/转移: 以前是一把全局锁, 第二个番剧只能干等,
     // 表现就是"点了校验却显示排队中, 进度一动不动".
     private val exportSlots = Semaphore(MAX_PARALLEL_LIBRARY_TASKS)
+
+    /**
+     * 正在跑的批量任务, 按"这次涉及哪些集"登记.
+     *
+     * 取消是中心化的: 不管任务是从下载页、详情页还是自动巡检发起的, 都能按集找到并取消,
+     * 不然 UI 只能取消"自己起的那个 job", 换一个入口起的任务就取消不了.
+     */
+    private val runningTaskJobs = mutableMapOf<Set<String>, Job>()
+    private val runningTaskLock = Mutex()
 
     /** 已成功整理过的 (缓存 id + 配置) 组合, 避免每秒刷新时重复检查文件系统. */
     private val exportedKeys: MutableSet<String> = mutableSetOf()
@@ -817,6 +827,21 @@ class DownloadLibraryManager(
      * 对指定集批量执行"校验 -> 转移" ([transferOnly] 为 `true` 时跳过校验直接转移, 用于强制转移).
      * 下载页顶部的"校验"/"转移"按钮和整理全部都走这里, 过程中通过 [bulkProgress] 报告进度.
      */
+    /**
+     * 取消涉及 [cacheIds] 里任意一集的批量任务. 返回是否真的取消了什么.
+     *
+     * 排队中的任务也会被取消 (它在等并发槽, 取消是即时生效的).
+     */
+    suspend fun cancelTasks(cacheIds: Collection<String>): Boolean {
+        val targets = cacheIds.toSet()
+        if (targets.isEmpty()) return false
+        val victims = runningTaskLock.withLock {
+            runningTaskJobs.filterKeys { key -> key.any { it in targets } }.values.toList()
+        }
+        victims.forEach { it.cancel() }
+        return victims.isNotEmpty()
+    }
+
     suspend fun runTasks(
         cacheIds: Collection<String>,
         transferOnly: Boolean = false,
@@ -864,6 +889,8 @@ class DownloadLibraryManager(
         }
         publish("排队中")
         var cancelled = false
+        val selfJob = currentCoroutineContext()[Job]
+        if (selfJob != null) runningTaskLock.withLock { runningTaskJobs[ids] = selfJob }
         try {
             exportSlots.withPermit {
                 publish(label)
@@ -921,8 +948,9 @@ class DownloadLibraryManager(
                 mode = effectiveMode,
             )
             _tasks.value = _tasks.value.filterNot { it.cacheIds == ids }
-            _bulkProgress.value = null
-            _busy.value = false
+            if (_tasks.value.isEmpty()) _bulkProgress.value = null
+            _busy.value = _tasks.value.isNotEmpty()
+            runningTaskLock.withLock { runningTaskJobs.remove(ids) }
         }
         return failed
     }
