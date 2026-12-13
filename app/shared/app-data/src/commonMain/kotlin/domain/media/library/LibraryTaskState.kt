@@ -56,13 +56,15 @@ data class LibraryEpisodeState(
 /**
  * 校验精度.
  *
- * - [SAMPLED] 沿时间轴均匀抽几段解码, 最快
+ * - [SAMPLED] 沿时间轴均匀抽几段解码, 最快, 但只覆盖被抽中的那几秒
+ * - [KEYFRAME] 全片只解关键帧 (I 帧): 覆盖整个文件, 速度约是全解码的 3 倍
  * - [FAST_SCAN] 不解码, 只把整个文件按包读一遍再丢弃 (remux 到 /dev/null),
- *   能看到截断/丢包/坏索引, 速度接近磁盘读取速度
- * - [FULL_DECODE] 分段整片解码, 最彻底也最慢
+ *   能看到截断/丢包/坏索引, 但看不到画面数据损坏
+ * - [FULL_DECODE] 逐帧整片解码, 最彻底也最慢, 只有它能确认"每一帧都能解出来"
  */
 enum class VerifyMode {
     SAMPLED,
+    KEYFRAME,
     FAST_SCAN,
     FULL_DECODE,
 }
