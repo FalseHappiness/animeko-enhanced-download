@@ -284,26 +284,10 @@ class JvmLibraryFileLinker : LibraryFileLinker {
             if (isTailBlank(file, size)) {
                 return@withContext VideoProbeResult(false, size, "文件尾部为空数据, 后段没有真正写入")
             }
-            // 先做一遍"只读包不解码"的结构扫描: 百来 MB/s, 能立刻抓出截断/坏索引/丢包,
-            // 这一步的进度占 35%, 剩下的 65% 留给真正的解码校验.
-            if (mode != VerifyMode.FAST_SCAN) {
-                val structureFailure = decodeFailure(
-                    path, VerifyMode.FAST_SCAN, sampleCount,
-                    onProgress = { progress -> onProgress?.invoke(progress * 0.35f) },
-                    onLabel = onLabel?.let { callback -> { label: String -> callback("结构扫描 · $label") } },
-                )
-                if (structureFailure != null) {
-                    return@withContext VideoProbeResult(false, size, structureFailure)
-                }
-            }
-            val decodeProgress: ((Float) -> Unit)? =
-                if (mode == VerifyMode.FAST_SCAN) {
-                    onProgress
-                } else {
-                    val callback: (Float) -> Unit = { progress -> onProgress?.invoke(0.35f + progress * 0.65f) }
-                    callback
-                }
-            decodeFailure(path, mode, sampleCount, decodeProgress, onLabel)?.let { reason ->
+            // 注意: 这里不要"顺便"先跑一遍结构扫描. 结构扫描要把整个文件读一遍,
+            // 大文件上耗时几十秒, 用户选了"关键帧/整片解码"却只看到"结构扫描"在跑,
+            // 会以为所有模式都变成了结构校验. 每种模式只做自己该做的事.
+            decodeFailure(path, mode, sampleCount, onProgress, onLabel)?.let { reason ->
                 return@withContext VideoProbeResult(false, size, reason)
             }
             VideoProbeResult(true, size)
@@ -343,6 +327,13 @@ class JvmLibraryFileLinker : LibraryFileLinker {
         val duration = readDurationSeconds(path)
         val passes = buildDecodePasses(duration, count, deep = deep, copyOnly = copyOnly, keyframe = keyframe)
         val totalPasses = passes.size.coerceAtLeast(1)
+        val modeName = when {
+            copyOnly -> "结构扫描"
+            keyframe -> "关键帧扫描"
+            deep -> "整片解码"
+            else -> "抽样解码"
+        }
+        var passNo = 0
         var temp: java.nio.file.Path? = null
         var seekUnsupported = false
         try {
@@ -381,8 +372,9 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                         currentCoroutineContext().ensureActive()
                         errors.clear()
                         passStartedAt = System.nanoTime()
-                        // 让界面显示"正在解码第 32:15 处 (4/8)", 否则只有百分比, 看不出在做哪一段
-                        onLabel?.invoke(pass.label)
+                        // 让界面显示"关键帧扫描 4/32 · 第 12:00 处", 一眼能看出当前是哪种校验
+                        passNo++
+                        onLabel?.invoke("$modeName $passNo/$totalPasses · ${pass.label}")
                         val inputArgs =
                             if (pass.inputArgs.isEmpty() || seekUnsupported) emptyList() else pass.inputArgs
                         // 损坏文件可能让解码卡住, 给一个上限; 超时视为无法判定, 不误判成坏文件
@@ -437,6 +429,15 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                             ok = outcome.ok
                             exitCode = outcome.exitCode
                             if (!ok && !copyOnly) ok = isProbablyPlayable(errors)
+                            if (ok && errors.isNotEmpty()) {
+                                // 退出码 0 但日志里已有明确损坏特征时同样判坏.
+                                // 典型例子: 文件被截断时只打印 "partial file"/"corrupt input packet", 退出码却是 0.
+                                val patterns = if (copyOnly) STRUCTURE_CORRUPTION_PATTERNS else CORRUPTION_ERROR_PATTERNS
+                                val corrupted = errors.any { line ->
+                                    patterns.any { pattern -> line.contains(pattern, ignoreCase = true) }
+                                }
+                                if (corrupted) ok = false
+                            }
                             if (ok) break
                             val text = errors.joinToString(" | ")
                             val muxUnsupported = text.contains("not supported", ignoreCase = true) ||
@@ -1139,6 +1140,19 @@ private val CORRUPTION_ERROR_PATTERNS = listOf(
     "corrupt",
     "Truncating packet",
     "Invalid packet",
+    // 实测: 文件被截断时 ffmpeg 只报这两句, 退出码仍是 0
+    "partial file",
+    "corrupt input packet",
+    "Truncated",
+)
+
+/** 只读包的结构扫描里, 能确定"文件不完整/数据坏了"的日志特征. */
+private val STRUCTURE_CORRUPTION_PATTERNS = listOf(
+    "partial file",
+    "corrupt input packet",
+    "Truncated",
+    "Invalid data found",
+    "moov atom not found",
 )
 
 /** 关键帧扫描每段覆盖的秒数. 只解 I 帧, 段切长一点能少几次进程启动. */
