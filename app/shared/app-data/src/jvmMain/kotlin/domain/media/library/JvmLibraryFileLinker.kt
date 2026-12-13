@@ -265,13 +265,19 @@ class JvmLibraryFileLinker : LibraryFileLinker {
                 head.size >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
                         head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte() -> probeMatroska(file, size)
 
-                head.size >= 12 && head.copyOfRange(4, 12).decodeToString() in MP4_BOX_HEAD_TYPES ->
+                // 之前这里取的是 4..12 共 8 个字节 ("ftypisom"), 和 4 个字符的类型名永远对不上,
+                // 结果是所有 MP4 都没走 ISO BMFF 检查, 被截断的 MP4 直接被判成"校验通过".
+                head.size >= 8 && String(head, 4, 4, Charsets.ISO_8859_1) in MP4_BOX_HEAD_TYPES ->
                     probeIsoBmff(file, size)
 
                 head.size >= 4 && head[0] == 0x46.toByte() && head[1] == 0x4C.toByte() &&
                         head[2] == 0x56.toByte() -> probeFlv(file, size)
 
                 head.isNotEmpty() && head[0] == 0x47.toByte() -> probeMpegTs(file, size)
+
+                // 扩展名是 mp4/mov 的仍然按 ISO BMFF 检查: 有的文件首个 box 是别的类型,
+                // 只要 box 结构能解析, 就能查出"声明的长度超过文件实际长度"这种截断.
+                ext in MP4_EXTENSIONS -> probeIsoBmff(file, size)
 
                 else -> probeUnknown(file, size, head, ext)
             }
@@ -1182,3 +1188,6 @@ private const val EBML_ID_TIMECODE_SCALE = 0x2AD7B1
 private const val EBML_ID_DURATION = 0x4489
 
 private val MP4_BOX_HEAD_TYPES = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "pdin")
+
+/** 这些扩展名按 ISO BMFF (mp4/mov) 结构检查. */
+private val MP4_EXTENSIONS = setOf("mp4", "mov", "m4v", "m4a", "3gp", "3g2")
